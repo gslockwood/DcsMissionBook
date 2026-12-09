@@ -1,0 +1,94 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace GreenFlashSoftware.DcsMissionBook.Model;
+
+/// <summary>
+/// The STATIC mission catalog the DynamicTheatre Lua writes at mission start (Data\MissionCatalog.json):
+/// every player mission, its slots, briefing and ALL its candidate sites. No campaign state (that is IntelState).
+/// </summary>
+public sealed class MissionCatalog
+{
+    public string Map { get; set; } = "";
+    public string Campaign { get; set; } = "";
+    public string Exported { get; set; } = "";
+    public List<MissionEntry> Missions { get; set; } = new();
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+    };
+
+    public static MissionCatalog Load(string path)
+    {
+        var json = File.ReadAllText(path);
+        return JsonSerializer.Deserialize<MissionCatalog>(json, Options)
+               ?? throw new InvalidDataException($"'{path}' is not a mission catalog");
+    }
+}
+
+/// <summary>One player mission (a Commands\Player\*.lua file).</summary>
+public sealed class MissionEntry
+{
+    public string Name { get; set; } = "";
+    public string File { get; set; } = "";
+    public string Difficulty { get; set; } = "";
+    /// <summary>"Site strike", "Agent strike", "Convoy", "SEAD" ... (the Lua decides; free text).</summary>
+    public string Type { get; set; } = "";
+    public List<string> Slots { get; set; } = new();
+    public string Briefing { get; set; } = "";
+    public string Success { get; set; } = "";
+    /// <summary>Hand-written book text from the mission file (optional Book = { Situation, Notes }).</summary>
+    public BookText? Book { get; set; }
+    /// <summary>Every place the mission can be flown (one is picked at mission start).</summary>
+    public List<SiteEntry> Sites { get; set; } = new();
+    public AgentInfo? Agent { get; set; }
+    /// <summary>Kinds of threat to expect (static: "SAM", "Interceptors", "AAA" ...) -- never their status.</summary>
+    public List<string> ThreatKinds { get; set; } = new();
+}
+
+public sealed class BookText
+{
+    public string Situation { get; set; } = "";
+    public string Notes { get; set; } = "";
+}
+
+public sealed class SiteEntry
+{
+    public string Name { get; set; } = "";
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+    /// <summary>DCS map metres (X north, Z east) -- to match a saved site and to measure threat ranges.</summary>
+    public double X { get; set; }
+    public double Z { get; set; }
+    public double RadiusKm { get; set; } = 1.0;
+    public string Label { get; set; } = "";
+    public string Recipe { get; set; } = "";
+    public string Notes { get; set; } = "";
+    /// <summary>Airfields within 100 NM of the site, nearest first (side = owner when the catalog was exported).</summary>
+    public List<AirfieldEntry> Airfields { get; set; } = new();
+}
+
+public sealed class AirfieldEntry
+{
+    public string Name { get; set; } = "";
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+    public double DistNM { get; set; }
+    /// <summary>True bearing FROM the site TO the airfield.</summary>
+    public double BearingDeg { get; set; }
+    /// <summary>"red" | "blue" | "neutral" -- when the catalog was exported (campaign state can change it).</summary>
+    public string Side { get; set; } = "";
+    /// <summary>What its land command flies: "interceptors", "CAP", "strike", "tanker", "AWACS", "EWR".</summary>
+    public List<string> Roles { get; set; } = new();
+}
+
+public sealed class AgentInfo
+{
+    public double MenuNM { get; set; } = 20;
+    public double LeaveAfterMin { get; set; } = 40;
+    public string LaserCode { get; set; } = "";
+}

@@ -1,0 +1,416 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using GreenFlashSoftware.DcsMissionBook.Imagery;
+using GreenFlashSoftware.DcsMissionBook.Model;
+
+namespace GreenFlashSoftware.DcsMissionBook.Rendering;
+
+/// <summary>
+/// HTML in the draft PDF's style (navy / steel / desert gold; red-amber-green only for threat status): a cover, then a
+/// chapter per mission -- intro beside a mission card, the slots, the sites table, one figure per site (image beside
+/// its key facts). Static: no campaign state.
+/// </summary>
+public sealed class HtmlBookRenderer : IBookRenderer
+{
+    public string Extension => ".html";
+
+    private const string Css = """
+        :root { --navy:#14233A; --steel:#2F4A6D; --sand:#C9A227; --pale:#EEF2F7; --palesand:#FBF6E6; --grey:#5A6472;
+                --red:#A3262A; --amber:#C77C02; --green:#2E7D32; --line:#C5CEDA; }
+        * { box-sizing:border-box; }
+        body { margin:0; font-family:"Segoe UI",Helvetica,Arial,sans-serif; font-size:14px; color:#1D232B; background:#fff; }
+        header.top { background:var(--navy); color:#fff; padding:8px 28px; font-weight:600; font-size:12px; letter-spacing:.06em;
+                     border-bottom:4px solid var(--sand); position:sticky; top:0; z-index:2;
+                     display:flex; justify-content:space-between; align-items:center; gap:16px; }
+        nav.bk { display:flex; gap:18px; flex-wrap:wrap; }
+        nav.bk a { color:#fff; text-decoration:none; } nav.bk a:hover { color:var(--sand); }
+        .navfoot { background:var(--navy); padding:8px 14px; margin-top:28px; font-size:12px; font-weight:600; }
+        table.toc a { color:var(--navy); font-weight:600; text-decoration:none; } table.toc a:hover { color:var(--sand); }
+        .crumb { margin-top:22px; font-size:13px; color:var(--grey); }
+        .crumb a { color:var(--steel); font-weight:600; text-decoration:none; } .crumb a:hover { color:var(--sand); }
+        h3[id] { scroll-margin-top:48px; }
+        .cover { background:var(--navy); color:#fff; padding:60px 48px; display:grid; grid-template-columns:1fr 360px; gap:32px; }
+        .cover h1 { font-size:42px; margin:6px 0 10px; border-left:8px solid var(--sand); padding-left:16px; }
+        .cover .kick { color:var(--sand); font-weight:700; letter-spacing:.08em; }
+        .cover .sub { color:#B9C6D8; }
+        .stamp { display:inline-block; background:var(--red); color:#fff; font-weight:700; padding:6px 16px; margin-top:20px; }
+        .cover img { width:100%; border:3px solid var(--sand); }
+        main { padding:20px 28px 40px; max-width:1100px; }
+        .kick { color:var(--sand); font-weight:700; font-size:12px; letter-spacing:.08em; margin-top:28px; }
+        h2 { color:var(--navy); font-size:28px; margin:2px 0 8px; }
+        h3 { color:var(--steel); font-size:16px; margin:18px 0 6px; }
+        .cols { display:grid; grid-template-columns:1.7fr 1fr; gap:24px; align-items:start; }
+        .fig { display:grid; grid-template-columns:1.45fr 1fr; gap:22px; align-items:start; margin:18px 0 26px; }
+        .fig.flip { grid-template-columns:1fr 1.45fr; }
+        .fig.flip .img { order:2; }
+        .fig img { width:100%; display:block; }
+        .cap { color:var(--grey); font-size:12px; margin-top:4px; }
+        .card { background:var(--palesand); border-left:5px solid var(--sand); padding:10px 14px; }
+        .card b.t { color:var(--sand); font-size:12px; letter-spacing:.06em; }
+        .note { background:var(--pale); border-left:5px solid var(--steel); padding:10px 14px; margin-top:10px; }
+        table { border-collapse:collapse; width:100%; margin:6px 0; font-size:13px; }
+        th { background:var(--steel); color:#fff; text-align:left; padding:6px 8px; }
+        td { padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+        tr:nth-child(even) td { background:var(--pale); }
+        .card table td { background:transparent !important; }
+        .banner { background:var(--red); color:#fff; text-align:center; font-weight:700; font-size:12px; padding:4px; margin:22px 0 10px; letter-spacing:.05em; }
+        .badge { display:inline-block; color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:2px; }
+        .small { color:var(--grey); font-size:12px; }
+        .zoom { position:relative; overflow:hidden; border:1px solid var(--line); }
+        .zin { position:relative; transform-origin:50% 50%; transition:transform .15s; }
+        .mk { position:absolute; width:0; height:0; transform-origin:0 0; }
+        .mk i { position:absolute; left:-5px; top:-5px; width:10px; height:10px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 2px #000; }
+        .mk.t i { left:-7px; top:-7px; width:14px; height:14px; border-radius:0; transform:rotate(45deg); background:var(--sand); border-color:var(--navy); }
+        .mk.r i { background:var(--red); } .mk.b i { background:#1F5AAA; } .mk.n i { background:#6E6E6E; }
+        .mk span { position:absolute; left:10px; top:-8px; white-space:nowrap; font-size:10px; font-weight:600; color:#fff;
+                   background:rgba(20,35,58,.82); padding:1px 4px; border-radius:2px; }
+        .mk.t span { background:rgba(120,90,10,.9); }
+        .nolab .mk span { display:none; }
+        .zoombar { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--grey); margin-top:4px; }
+        .zoombar input { flex:1; }
+        """;
+
+    /// <summary>2026-12-08: bump when the chapter HTML changes (every chapter is then rebuilt).</summary>
+    public int Version => 2; // 2: breadcrumb instead of "CHAPTER n"
+
+    public string RenderChapter(MissionCatalog catalog, MissionEntry m, int number, IReadOnlyDictionary<SiteEntry, string> imagePaths,
+        OverviewMap? overview, BookNav nav)
+    {
+        var sb = new StringBuilder();
+        Head(sb, m.Name);
+        sb.Append("<header class='top'><span>DYNAMICTHEATRE &bull; ").Append(E(catalog.Map.ToUpperInvariant())).Append(" MISSION BOOK</span>");
+        Nav(sb, nav);
+        sb.Append("</header><main>");
+        Chapter(sb, m, nav.ContentsHref, imagePaths, overview);
+        sb.Append("<div class='navfoot'>");
+        Nav(sb, nav);
+        sb.Append("</div><p class='small'>").Append(E(EsriSatelliteImageService.Credit)).Append(". ").Append(E(EsriOverviewMapService.Credit))
+          .Append(". Real-world imagery: the DCS map matches the layout broadly, not object for object.</p></main></body></html>");
+        return sb.ToString();
+    }
+
+    private static void Cover(StringBuilder sb, MissionCatalog catalog, string? coverImage)
+    {
+        sb.Append("<section class='cover'><div><div class='kick'>DYNAMICTHEATRE &bull; DCS WORLD</div>")
+          .Append("<h1>").Append(E(catalog.Map)).Append("<br>Mission Book</h1>")
+          .Append("<div class='sub'>How to get each mission &bull; Intelligence briefings &bull; Target imagery</div>")
+          .Append("<div class='stamp'>EXERCISE</div><p class='sub'>").Append(catalog.Missions.Count)
+          .Append(" missions &bull; catalog exported ").Append(E(catalog.Exported)).Append("</p></div><div>");
+        if (coverImage != null) sb.Append("<img src='").Append(E(coverImage)).Append("'>");
+        sb.Append("</div></section>");
+    }
+
+    /// <summary>2026-12-08: print-only layout -- no navigation / zoom controls, a chapter per new page, pictures kept
+    /// whole with their captions, the colours printed.</summary>
+    private const string PrintCss = """
+        @page { size: Letter; margin: 12mm 11mm 14mm 11mm; }
+        html { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+        body { font-size:12px; }
+        header.top, nav.bk, .navfoot, .zoombar { display:none !important; }
+        main { max-width:none; padding:0 4px; }
+        .cover { min-height:96vh; padding:48px 36px; grid-template-columns:1fr 300px; }
+        .toc-page { break-before:page; }
+        .chap { break-before:page; }
+        .fig, .ovw, .card, .note, tr { break-inside:avoid; }
+        h2, h3, .kick, .banner { break-after:avoid; }
+        .crumb a, table.toc a { color:var(--steel); }
+        """;
+
+    public string RenderPrint(MissionCatalog catalog, IReadOnlyDictionary<SiteEntry, string> imagePaths,
+        IReadOnlyDictionary<MissionEntry, OverviewMap> overviews, string? coverImage)
+    {
+        var sb = new StringBuilder();
+        Head(sb, "Mission Book");
+        sb.Insert(sb.ToString().IndexOf("</style>", StringComparison.Ordinal), PrintCss);
+        Cover(sb, catalog, coverImage);
+        sb.Append("<main><section class='toc-page' id='contents'><div class='kick'>CONTENTS</div><h2>Missions</h2>");
+        var all = catalog.Missions;
+        foreach (var g in all.Select((m, k) => (m, k)).GroupBy(x => TypeOf(x.m)))
+        {
+            sb.Append("<h3 id='").Append(Slug(g.Key)).Append("'>").Append(E(g.Key)).Append("</h3><table class='toc'><tr><th>Mission</th><th>Sites</th></tr>");
+            foreach (var (m, k) in g)
+                sb.Append("<tr><td><a href='#m").Append(k + 1).Append("'>").Append(E(m.Name)).Append("</a></td><td>")
+                  .Append(m.Sites.Count == 0 ? "&mdash;" : m.Sites.Count.ToString(CultureInfo.InvariantCulture)).Append("</td></tr>");
+            sb.Append("</table>");
+        }
+        sb.Append("</section>");
+        for (int k = 0; k < all.Count; k++)
+        {
+            sb.Append("<section class='chap' id='m").Append(k + 1).Append("'>");
+            overviews.TryGetValue(all[k], out var ov);
+            Chapter(sb, all[k], "#contents", imagePaths, ov);
+            sb.Append("</section>");
+        }
+        sb.Append("<p class='small'>").Append(E(EsriSatelliteImageService.Credit)).Append(". ").Append(E(EsriOverviewMapService.Credit))
+          .Append(". Real-world imagery: the DCS map matches the layout broadly, not object for object.</p></main></body></html>");
+        return sb.ToString();
+    }
+
+    private static void Nav(StringBuilder sb, BookNav nav)
+    {
+        sb.Append("<nav class='bk'><a href='").Append(E(nav.ContentsHref)).Append("'>&#9776; Contents</a>");
+        if (nav.PrevHref != null) sb.Append("<a href='").Append(E(nav.PrevHref)).Append("'>&larr; ").Append(E(nav.PrevName)).Append("</a>");
+        if (nav.NextHref != null) sb.Append("<a href='").Append(E(nav.NextHref)).Append("'>").Append(E(nav.NextName)).Append(" &rarr;</a>");
+        sb.Append("</nav>");
+    }
+
+    public string RenderMaster(MissionCatalog catalog, IReadOnlyList<BookChapterRef> chapters, string? coverImage)
+    {
+        var sb = new StringBuilder();
+        Head(sb, "Mission Book");
+        sb.Append("<header class='top'><span>DYNAMICTHEATRE &bull; ").Append(E(catalog.Map.ToUpperInvariant())).Append(" MISSION BOOK</span></header>");
+        Cover(sb, catalog, coverImage);
+        sb.Append("<main><div class='kick'>CONTENTS</div><h2>Missions</h2>");
+        int changed = chapters.Count(c => c.Changed);
+        if (changed > 0) sb.Append("<p class='small'>").Append(Badge("UPDATED", "--amber")).Append(" ").Append(changed).Append(" chapter")
+                           .Append(changed == 1 ? "" : "s").Append(" written by the last build.</p>");
+        foreach (var g in chapters.GroupBy(c => TypeOf(c.Mission)))
+        {
+            sb.Append("<h3 id='").Append(Slug(g.Key)).Append("'>").Append(E(g.Key)).Append("</h3><table class='toc'><tr><th>Mission</th><th>Sites</th><th>Updated</th></tr>");
+            foreach (var c in g)
+            {
+                sb.Append("<tr><td>");
+                if (c.Href != null) sb.Append("<a href='").Append(E(c.Href)).Append("'>").Append(E(c.Mission.Name)).Append("</a>");
+                else sb.Append(E(c.Mission.Name)).Append(" <span class='small'>(not built yet)</span>");
+                sb.Append("</td><td>").Append(c.Mission.Sites.Count == 0 ? "&mdash;" : c.Mission.Sites.Count.ToString(CultureInfo.InvariantCulture))
+                  .Append("</td><td class='small'>").Append(E(c.Built)).Append(c.Changed ? " " + Badge("UPDATED", "--amber") : "").Append("</td></tr>");
+            }
+            sb.Append("</table>");
+        }
+        sb.Append("<p class='small'>").Append(E(EsriSatelliteImageService.Credit)).Append(". ").Append(E(EsriOverviewMapService.Credit))
+          .Append(".</p></main></body></html>");
+        return sb.ToString();
+    }
+
+    /// <summary>The contents heading a mission is listed under (its Type).</summary>
+    private static string TypeOf(MissionEntry m) => string.IsNullOrWhiteSpace(m.Type) ? "Other" : m.Type;
+
+    /// <summary>An anchor id for a contents heading: "Site Strike" -> "type-site-strike".</summary>
+    private static string Slug(string s) =>
+        "type-" + string.Join("-", new string(s.ToLowerInvariant().Select(ch => char.IsLetterOrDigit(ch) ? ch : ' ').ToArray())
+                                       .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+    private static void Chapter(StringBuilder sb, MissionEntry m, string contentsHref, IReadOnlyDictionary<SiteEntry, string> imagePaths,
+        OverviewMap? ov)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        // 2026-12-08: breadcrumb -- Missions (the contents) / its type (that heading in the contents) / this mission
+        string typeHref = (contentsHref.StartsWith('#') ? "" : contentsHref) + "#" + Slug(TypeOf(m)); // (the print page: in-page)
+        sb.Append("<div class='crumb'><a href='").Append(E(contentsHref)).Append("'>Missions</a> / <a href='").Append(E(typeHref))
+          .Append("'>").Append(E(TypeOf(m))).Append("</a> / <b>").Append(E(m.Name)).Append("</b></div>")
+          .Append("<h2>").Append(E(m.Name)).Append("</h2>");
+        sb.Append("<div class='cols'><div>");
+        sb.Append("<p>").Append(E(string.IsNullOrWhiteSpace(m.Book?.Situation) ? m.Briefing : m.Book!.Situation)).Append("</p>");
+        sb.Append("<h3>How to get this mission</h3><p>Slot one of the loadouts below. If another mission comes up: ")
+          .Append("<b>F10 &rarr; Player mission &rarr; Select mission &rarr; ").Append(E(m.Name)).Append("</b>.</p>");
+        sb.Append("</div><div class='card'><b class='t'>MISSION CARD</b><table>");
+        Row(sb, "Type", m.Type); Row(sb, "Difficulty", m.Difficulty); Row(sb, "Sites", $"{m.Sites.Count} possible (one is picked)");
+        if (m.ThreatKinds.Count > 0) Row(sb, "Expect", string.Join(", ", m.ThreatKinds));
+        if (m.Agent != null) Row(sb, "Support", $"Agent on the ground (check-in within {m.Agent.MenuNM.ToString(inv)} NM)");
+        if (!string.IsNullOrWhiteSpace(m.Success)) Row(sb, "Success", m.Success);
+        sb.Append("</table></div></div>");
+
+        sb.Append("<h3>Slots</h3><table><tr><th>Slot</th></tr>");
+        foreach (var s in m.Slots) sb.Append("<tr><td>").Append(E(s)).Append("</td></tr>");
+        sb.Append("</table>");
+
+        if (m.Sites.Count > 0)
+        {
+            sb.Append("<div class='banner'>EXERCISE &bull; INTELLIGENCE BRIEFING &bull; ").Append(E(m.Name.ToUpperInvariant())).Append("</div>");
+            // 2026-12-08: the TARGET AREA -- overview map beside the airfields near the sites
+            var fields = AirfieldsOf(m);
+            if (ov != null || fields.Count > 0)
+            {
+                sb.Append("<h3>Target area</h3><div class='fig'><div class='img'>");
+                if (ov != null)
+                {
+                    // 2026-12-08: a PLAIN map + the symbols / labels as page elements on top: small, and the SAME size at
+                    // any zoom (each is counter-scaled); a Labels switch hides the names
+                    sb.Append("<div class='ovw' data-km='").Append(ov.WidthKm.ToString("0", inv)).Append("'><div class='zoom'><div class='zin'><img src='")
+                      .Append(E(ov.ImagePath)).Append("'>");
+                    foreach (var pm in ov.Markers.OrderBy(pm => pm.Marker.Kind == MarkerKind.Target ? 1 : 0))
+                        sb.Append("<div class='mk ").Append(pm.Marker.Kind switch { MarkerKind.Target => "t", MarkerKind.Red => "r", MarkerKind.Blue => "b", _ => "n" })
+                          .Append("' style='left:").Append((pm.X * 100).ToString("0.###", inv)).Append("%;top:").Append((pm.Y * 100).ToString("0.###", inv))
+                          .Append("%'><i></i><span>").Append(E(pm.Marker.Label)).Append("</span></div>");
+                    sb.Append("</div></div><div class='zoombar'>Zoom <input type='range' min='1' max='4' step='0.25' value='1' oninput='mbZoom(this)'>")
+                      .Append("<span class='zt'>1x &mdash; ").Append(ov.WidthKm.ToString("0", inv)).Append(" km across</span>")
+                      .Append("<label><input type='checkbox' checked onchange='mbLabels(this)'> Labels</label></div></div>");
+                }
+                if (ov != null)
+                    sb.Append("<div class='cap'><b>Overview</b> &mdash; gold diamond: target area")
+                      .Append(m.Sites.Count > 1 ? "s" : "").Append("; circles: airfields by side (red, blue, grey neutral) when the catalog was exported.</div>");
+                sb.Append("</div><div><div class='kick'>AIRFIELDS WITHIN 100 NM</div><table><tr><th>Airfield</th><th>From target</th><th>Side*</th><th>Flies</th></tr>");
+                foreach (var a in fields)
+                    sb.Append("<tr><td>").Append(E(a.Name)).Append("</td><td>").Append(a.DistNM.ToString("0", inv)).Append(" NM / ")
+                      .Append(a.BearingDeg.ToString("000", inv)).Append("&deg;</td><td>")
+                      .Append(Badge(a.Side.ToUpperInvariant(), a.Side == "red" ? "--red" : a.Side == "blue" ? "--steel" : "--grey"))
+                      .Append("</td><td>").Append(E(string.Join(", ", a.Roles))).Append("</td></tr>");
+                sb.Append("</table><p class='small'>* Owner when the catalog was exported; airfields can change hands. Today's owners and ")
+                  .Append("closures are in the Intel Update.</p></div></div>");
+            }
+            sb.Append("<h3>Possible target areas</h3><table><tr><th>#</th><th>Site</th><th>Position</th><th>What</th></tr>");
+            int i = 0;
+            foreach (var s in m.Sites)
+                sb.Append("<tr><td>").Append(++i).Append("</td><td>").Append(E(s.Name)).Append("</td><td>")
+                  .Append(s.Lat.ToString("F5", inv)).Append(" N, ").Append(s.Lon.ToString("F5", inv)).Append(" E</td><td>")
+                  .Append(E(s.Label)).Append("</td></tr>");
+            sb.Append("</table>");
+            i = 0;
+            foreach (var s in m.Sites)
+            {
+                i++;
+                if (!imagePaths.TryGetValue(s, out var img)) continue;
+                sb.Append("<div class='fig").Append(i % 2 == 0 ? " flip" : "").Append("'><div class='img'><img src='").Append(E(img))
+                  .Append("'><div class='cap'><b>Figure ").Append(i).Append("</b> &mdash; ").Append(E(s.Name))
+                  .Append(". ").Append((2 * s.RadiusKm).ToString("0.#", inv)).Append(" km across, north up. Red ring: site centre.</div></div>")
+                  .Append("<div><div class='kick'>FIGURE ").Append(i).Append("</div><h3>").Append(E(s.Name)).Append("</h3><table>");
+                Row(sb, "Position", $"{s.Lat.ToString("F5", inv)} N, {s.Lon.ToString("F5", inv)} E");
+                Row(sb, "What", s.Label); Row(sb, "Radius", $"{s.RadiusKm.ToString("0.#", inv)} km");
+                sb.Append("</table>");
+                if (!string.IsNullOrWhiteSpace(s.Notes)) sb.Append("<div class='note'><b>Analyst notes</b><br>").Append(E(s.Notes)).Append("</div>");
+                sb.Append("</div></div>");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(m.Book?.Notes))
+            sb.Append("<div class='note'><b>Notes</b><br>").Append(E(m.Book!.Notes)).Append("</div>");
+    }
+
+    public string RenderBattlefield(MissionCatalog catalog, IReadOnlyList<Battlefield.MissionStatus> rows, string saved, ThreatSnapshot? threats)
+    {
+        var sb = new StringBuilder();
+        Head(sb, "Battlefield");
+        sb.Append("<header class='top'>DYNAMICTHEATRE &bull; ").Append(E(catalog.Map.ToUpperInvariant())).Append(" &bull; BATTLEFIELD</header><main>");
+        sb.Append("<div class='kick'>STATE OF THE BATTLEFIELD</div><h2>").Append(E(catalog.Campaign)).Append("</h2>");
+        int inProg = rows.Count(r => r.Progress == Battlefield.MissionProgress.InProgress), won = rows.Count(r => r.Progress == Battlefield.MissionProgress.Won);
+        sb.Append("<div class='cols'><div><p>").Append(rows.Count).Append(" missions: <b>").Append(inProg).Append(" in progress</b>, ")
+          .Append(rows.Count - inProg - won).Append(" available, ").Append(won).Append(" won. <b>Do first</b> is what the briefing would ")
+          .Append("tell you: SEAD when SAMs cover the target, an escort when interceptors do. Choose in DCS with <b>F10 &rarr; Player mission ")
+          .Append("&rarr; Select mission</b>.</p></div><div class='card'><b class='t'>AS OF</b><table>");
+        AsOf(sb, threats?.Written ?? "", threats?.GameTime ?? "", saved,
+             threats?.Active is { } act ? act.Mission : "", threats?.Active != null && threats.InSortie);
+        sb.Append("</table></div></div>");
+        sb.Append("<table><tr><th>Mission</th><th>Status</th><th>Target area</th><th>Covered by</th><th>Do first</th><th>Good news</th></tr>");
+        foreach (var r in rows)
+        {
+            string status = r.Progress switch
+            {
+                Battlefield.MissionProgress.InProgress => Badge("IN PROGRESS", "--amber"),
+                Battlefield.MissionProgress.Won => Badge("WON", "--green"),
+                _ => Badge("AVAILABLE", "--steel"),
+            };
+            var cover = new List<string>();
+            cover.AddRange(r.SamsCovering.Select(s => "SAM: " + s));
+            cover.AddRange(r.InterceptorsCovering.Select(s => "Fighters: " + s));
+            cover.AddRange(r.AaaNear.Select(s => "AAA: " + s));
+            sb.Append("<tr><td><b>").Append(E(r.Mission.Name)).Append("</b><br><span class='small'>").Append(E(r.Mission.Type)).Append("</span></td><td>")
+              .Append(r.FlyingNow ? Badge("FLYING NOW", "--red") + "<br>" : "").Append(status).Append(string.IsNullOrEmpty(r.Detail) ? "" : "<br><span class='small'>" + E(r.Detail) + "</span>").Append("</td><td>")
+              .Append(E(r.Area)).Append("</td><td>")
+              .Append(!r.HasPosition ? "<span class='small'>position known only in the mission</span>" : cover.Count == 0 ? "&mdash;" : string.Join("<br>", cover.Select(E)))
+              .Append("</td><td>").Append(r.DoFirst switch { "SEAD" => Badge("SEAD", "--red"), "Escort" => Badge("ESCORT", "--amber"), _ => "" })
+              .Append("</td><td class='small'>").Append(string.Join("<br>", r.Down.Select(E))).Append("</td></tr>");
+        }
+        sb.Append("</table></main></body></html>");
+        return sb.ToString();
+    }
+
+    /// <summary>The airfields near any of the mission's sites, once each (the nearest site's distance / bearing).</summary>
+    private static List<AirfieldEntry> AirfieldsOf(MissionEntry m) =>
+        m.Sites.SelectMany(s => s.Airfields).GroupBy(a => a.Name).Select(g => g.OrderBy(a => a.DistNM).First())
+               .OrderBy(a => a.DistNM).ToList();
+
+    public string RenderIntel(IntelState intel, string? siteImagePath)
+    {
+        var sb = new StringBuilder();
+        Head(sb, "Intel Update");
+        sb.Append("<header class='top'>DYNAMICTHEATRE &bull; INTEL UPDATE &bull; ").Append(E(intel.Written)).Append("</header><main>");
+        sb.Append("<div class='kick'>INTEL UPDATE</div><h2>").Append(E(intel.Mission)).Append("</h2>");
+        sb.Append("<div class='fig'><div class='img'>");
+        if (siteImagePath != null) sb.Append("<img src='").Append(E(siteImagePath)).Append("'>");
+        sb.Append("</div><div><div class='card'><b class='t'>TODAY</b><table>");
+        if (intel.Site != null) Row(sb, "Site", intel.Site.Name);
+        Row(sb, "Site is", intel.SitePick);
+        if (!string.IsNullOrEmpty(intel.AgentCallsign)) Row(sb, "Agent", intel.AgentCallsign);
+        if (!string.IsNullOrEmpty(intel.LaserCode)) Row(sb, "Laser code", intel.LaserCode);
+        if (intel.Targets.Count > 0) Row(sb, "Targets left", $"{intel.Targets.Count(t => !t.Destroyed)} of {intel.Targets.Count}");
+        sb.Append("</table></div><div class='card'><b class='t'>AS OF</b><table>");
+        AsOf(sb, intel.ThreatsWritten, intel.GameTime, intel.Saved, intel.FlyingNow ? intel.Mission : "", intel.InSortie);
+        sb.Append("</table></div></div></div>");
+        var inv = CultureInfo.InvariantCulture;
+        sb.Append("<h3>Targets</h3><table><tr><th>Target</th><th>Position</th><th>Status</th></tr>");
+        foreach (var t in intel.Targets)
+            sb.Append("<tr><td>").Append(E(t.Name)).Append("</td><td>")
+              .Append(t.Lat == 0 && t.Lon == 0 ? "&mdash;" : t.Lat.ToString("F5", inv) + " N, " + t.Lon.ToString("F5", inv) + " E").Append("</td><td>")
+              .Append(t.Destroyed ? Badge("DESTROYED", "--green") : Badge("STANDING", "--red")).Append("</td></tr>");
+        sb.Append("</table><div class='banner'>THREAT ASSESSMENT</div><table><tr><th>Kind</th><th>Threat</th><th>Where</th><th>Status</th><th>Note</th></tr>");
+        foreach (var t in intel.Threats)
+            sb.Append("<tr><td>").Append(E(t.Kind)).Append("</td><td>").Append(E(t.Name)).Append("</td><td>").Append(E(t.Where)).Append("</td><td>")
+              .Append(Badge(t.Status, StatusColour(t.Status))).Append("</td><td>").Append(E(t.Note)).Append("</td></tr>");
+        sb.Append("</table>");
+        // 2026-12-08: today's airfields near the site -- owner NOW, closed runways
+        if (intel.Site is { Airfields.Count: > 0 })
+        {
+            sb.Append("<h3>Airfields within 100 NM (now)</h3><table><tr><th>Airfield</th><th>From target</th><th>Side</th><th>State</th></tr>");
+            foreach (var a in intel.Site.Airfields)
+                sb.Append("<tr><td>").Append(E(a.Name)).Append("</td><td>").Append(a.DistNM.ToString("0", inv)).Append(" NM / ")
+                  .Append(a.BearingDeg.ToString("000", inv)).Append("&deg;</td><td>")
+                  .Append(Badge(a.Side.ToUpperInvariant(), a.Side == "red" ? "--red" : a.Side == "blue" ? "--steel" : "--grey")).Append("</td><td>")
+                  .Append(a.Roles.Contains("RUNWAY CLOSED") ? Badge("RUNWAY CLOSED", "--green") : "open").Append("</td></tr>");
+            sb.Append("</table>");
+        }
+        sb.Append("</main></body></html>");
+        return sb.ToString();
+    }
+
+    private static string StatusColour(string status) => status.ToUpperInvariant() switch
+    {
+        "ACTIVE" => "--red",
+        "BACK IN SERVICE" => "--amber",
+        "GROUNDED" or "DESTROYED" or "DOWN" => "--green",
+        _ => "--steel",
+    };
+
+    /// <summary>2026-12-08: the "AS OF" rows -- how fresh each source is, with a live "(n min ago)".</summary>
+    private static void AsOf(StringBuilder sb, string threatsWritten, string gameTime, string saved, string flying, bool inSortie)
+    {
+        RowHtml(sb, "Threats seen", string.IsNullOrEmpty(threatsWritten) ? "no snapshot yet" : When(threatsWritten));
+        Row(sb, "Mission clock", gameTime);
+        RowHtml(sb, "Campaign saved", string.IsNullOrEmpty(saved) ? "never" : When(saved));
+        if (!string.IsNullOrEmpty(flying))
+            RowHtml(sb, "Flying now", E(flying) + (inSortie ? "<br><span class='small'>sortie open: its kills are kept after a safe landing</span>" : ""));
+    }
+
+    /// <summary>A PC time "yyyy-MM-dd HH:mm[:ss]" plus a span the page script turns into "(n min ago)".</summary>
+    private static string When(string t) =>
+        DateTime.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var d)
+            ? E(t) + " <span class='ago small' data-t='" + d.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) + "'></span>"
+            : E(t);
+
+    private static void RowHtml(StringBuilder sb, string k, string html) =>
+        sb.Append("<tr><td><b>").Append(E(k)).Append("</b></td><td>").Append(html).Append("</td></tr>");
+
+    private static string Badge(string text, string cssVar) => $"<span class='badge' style='background:var({cssVar})'>{E(text)}</span>";
+    private static void Row(StringBuilder sb, string k, string v)
+    {
+        if (string.IsNullOrWhiteSpace(v)) return;
+        sb.Append("<tr><td><b>").Append(E(k)).Append("</b></td><td>").Append(E(v)).Append("</td></tr>");
+    }
+    /// <summary>The overview zoom: the map scales, every marker is counter-scaled (same size on screen), the caption
+    /// says how much ground is shown.</summary>
+    private const string Js = """
+        function mbZoom(r){var box=r.closest('.ovw');var z=parseFloat(r.value);
+          box.querySelector('.zin').style.transform='scale('+z+')';
+          box.querySelectorAll('.mk').forEach(function(m){m.style.transform='scale('+(1/z)+')';});
+          box.querySelector('.zt').textContent=z+'x \u2014 '+Math.round(parseFloat(box.dataset.km)/z)+' km across';}
+        function mbLabels(c){c.closest('.ovw').classList.toggle('nolab',!c.checked);}
+        function mbAgo(){document.querySelectorAll('.ago').forEach(function(e){
+          var m=Math.round((Date.now()-new Date(e.dataset.t).getTime())/60000);
+          e.textContent=m<1?'(just now)':m<120?'('+m+' min ago)':'('+Math.round(m/60)+' h ago)';});}
+        window.addEventListener('load',function(){mbAgo();setInterval(mbAgo,30000);});
+        """;
+
+    private static void Head(StringBuilder sb, string title) =>
+        sb.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>").Append(E(title)).Append("</title><style>")
+          .Append(Css).Append("</style><script>").Append(Js).Append("</script></head><body>");
+    private static string E(string? s) => WebUtility.HtmlEncode(s ?? "");
+}

@@ -1,0 +1,7 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+# generated imagery cache (re-made on demand)
+Images/

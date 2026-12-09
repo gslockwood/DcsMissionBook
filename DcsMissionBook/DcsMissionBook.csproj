@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 2026-12-08: the standalone viewer. Debug / Release builds go to bin\ as usual (many files). A RELEASE build
+       also PUBLISHES two standalones (same pattern as DcsTtsRelay):
+         ..\publish\self-contained\DcsMissionBook.exe        single file, .NET included (runs anywhere)
+         ..\publish\framework-dependent\DcsMissionBook.exe   single file, needs the .NET 8 Desktop Runtime -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>DcsMissionBook</RootNamespace>
+    <AssemblyName>DcsMissionBook</AssemblyName>
+    <Company>GreenFlashSoftware</Company>
+    <Product>DCS Mission Book</Product>
+    <Version>1.0.0.0</Version>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_MbPublish)' == 'self'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <PublishDir>$(MSBuildProjectDirectory)\..\publish\self-contained\</PublishDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_MbPublish)' == 'fdd'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <PublishDir>$(MSBuildProjectDirectory)\..\publish\framework-dependent\</PublishDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GreenFlashSoftware.DcsMissionBook\GreenFlashSoftware.DcsMissionBook.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="DcsMissionBook.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </None>
+    <None Update="Samples\MissionCatalog.sample.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </None>
+  </ItemGroup>
+
+  <!-- After a normal Release build: both publishes. The flag stops a publish from triggering itself again. -->
+  <Target Name="MissionBookPublishAfterRelease" AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Release' And '$(_MbPublish)' == ''">
+    <Message Importance="high" Text="DcsMissionBook: publishing self-contained + framework-dependent to ..\publish\" />
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish" Properties="Configuration=Release;_MbPublish=self" />
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish" Properties="Configuration=Release;_MbPublish=fdd" />
+  </Target>
+
+</Project>

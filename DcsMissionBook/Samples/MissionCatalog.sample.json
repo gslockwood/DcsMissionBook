@@ -1,0 +1,238 @@
+{
+  "Map": "PersianGulf",
+  "Campaign": "Gulf-2",
+  "Exported": "2026-12-08 (hand-made sample -- airfield positions approximate)",
+  "Missions": [
+    {
+      "Name": "Agent Strike",
+      "File": "PersianGulf\\Commands\\Player\\Agent Strike.lua",
+      "Difficulty": "Medium",
+      "Type": "Precision strike, agent-supported",
+      "Slots": [
+        "CarrierClientMavericksE",
+        "CarrierClientLightLaser",
+        "CarrierClientLightGBU"
+      ],
+      "Briefing": "Destroy the fuel depot. One of our agents is watching it. He will check in when you are within 20 miles. Use his F10 menu for a talk-on and his laser. Four tanks burning will empty the depot.",
+      "Success": "Any 4 tanks, then a safe landing",
+      "Book": {
+        "Situation": "Iran fuels its fast-attack boats and air defences from tank farms around Bandar Abbas. A friendly agent has been watching them. He will talk you onto the tanks and mark them with his laser -- if he is not caught first.",
+        "Notes": ""
+      },
+      "Agent": {
+        "MenuNM": 20,
+        "LeaveAfterMin": 40,
+        "LaserCode": "bomb"
+      },
+      "ThreatKinds": [
+        "Interceptors",
+        "AAA",
+        "SAM"
+      ],
+      "Sites": [
+        {
+          "Name": "Bandar Abbas fuel depot",
+          "Lat": 27.15379,
+          "Lon": 56.20959,
+          "RadiusKm": 1.3,
+          "Label": "Compact depot, about 14 tanks",
+          "Notes": "Built-up on every side: check your bomb line. Airfield guns are close -- stay above 10,000 ft.",
+          "Airfields": [
+            {
+              "Name": "Bandar Abbas Intl",
+              "Lat": 27.21816,
+              "Lon": 56.37787,
+              "DistNM": 10,
+              "BearingDeg": 66,
+              "Side": "red",
+              "Roles": [
+                "interceptors",
+                "strike",
+                "tanker",
+                "EWR"
+              ]
+            },
+            {
+              "Name": "Havadarya",
+              "Lat": 27.15845,
+              "Lon": 56.17251,
+              "DistNM": 2,
+              "BearingDeg": 275,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Qeshm Island",
+              "Lat": 26.81,
+              "Lon": 55.9,
+              "DistNM": 25,
+              "BearingDeg": 218,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Khasab",
+              "Lat": 26.171,
+              "Lon": 56.2406,
+              "DistNM": 59,
+              "BearingDeg": 178,
+              "Side": "blue",
+              "Roles": []
+            }
+          ]
+        },
+        {
+          "Name": "Chahu tank field",
+          "Lat": 27.18111,
+          "Lon": 56.07822,
+          "RadiusKm": 1.3,
+          "Label": "Large tank farm",
+          "Notes": "The biggest storage area west of Bandar Abbas. Tanks in walled pairs; open ground to the north for the run-in.",
+          "Airfields": [
+            {
+              "Name": "Bandar Abbas Intl",
+              "Lat": 27.21816,
+              "Lon": 56.37787,
+              "DistNM": 10,
+              "BearingDeg": 66,
+              "Side": "red",
+              "Roles": [
+                "interceptors",
+                "strike",
+                "tanker",
+                "EWR"
+              ]
+            },
+            {
+              "Name": "Havadarya",
+              "Lat": 27.15845,
+              "Lon": 56.17251,
+              "DistNM": 2,
+              "BearingDeg": 275,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Qeshm Island",
+              "Lat": 26.81,
+              "Lon": 55.9,
+              "DistNM": 25,
+              "BearingDeg": 218,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Khasab",
+              "Lat": 26.171,
+              "Lon": 56.2406,
+              "DistNM": 59,
+              "BearingDeg": 178,
+              "Side": "blue",
+              "Roles": []
+            }
+          ]
+        },
+        {
+          "Name": "Chahu tank field (east)",
+          "Lat": 27.17861,
+          "Lon": 56.08236,
+          "RadiusKm": 1.3,
+          "Label": "Large tank farm",
+          "Airfields": [
+            {
+              "Name": "Bandar Abbas Intl",
+              "Lat": 27.21816,
+              "Lon": 56.37787,
+              "DistNM": 10,
+              "BearingDeg": 66,
+              "Side": "red",
+              "Roles": [
+                "interceptors",
+                "strike",
+                "tanker",
+                "EWR"
+              ]
+            },
+            {
+              "Name": "Havadarya",
+              "Lat": 27.15845,
+              "Lon": 56.17251,
+              "DistNM": 2,
+              "BearingDeg": 275,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Qeshm Island",
+              "Lat": 26.81,
+              "Lon": 55.9,
+              "DistNM": 25,
+              "BearingDeg": 218,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Khasab",
+              "Lat": 26.171,
+              "Lon": 56.2406,
+              "DistNM": 59,
+              "BearingDeg": 178,
+              "Side": "blue",
+              "Roles": []
+            }
+          ]
+        },
+        {
+          "Name": "Chahu tank field (central)",
+          "Lat": 27.17699,
+          "Lon": 56.09906,
+          "RadiusKm": 1.3,
+          "Label": "Large tank farm",
+          "Airfields": [
+            {
+              "Name": "Bandar Abbas Intl",
+              "Lat": 27.21816,
+              "Lon": 56.37787,
+              "DistNM": 10,
+              "BearingDeg": 66,
+              "Side": "red",
+              "Roles": [
+                "interceptors",
+                "strike",
+                "tanker",
+                "EWR"
+              ]
+            },
+            {
+              "Name": "Havadarya",
+              "Lat": 27.15845,
+              "Lon": 56.17251,
+              "DistNM": 2,
+              "BearingDeg": 275,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Qeshm Island",
+              "Lat": 26.81,
+              "Lon": 55.9,
+              "DistNM": 25,
+              "BearingDeg": 218,
+              "Side": "red",
+              "Roles": []
+            },
+            {
+              "Name": "Khasab",
+              "Lat": 26.171,
+              "Lon": 56.2406,
+              "DistNM": 59,
+              "BearingDeg": 178,
+              "Side": "blue",
+              "Roles": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
