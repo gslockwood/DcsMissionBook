@@ -17,7 +17,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
 
     private const string Css = """
         :root { --navy:#14233A; --steel:#2F4A6D; --sand:#C9A227; --pale:#EEF2F7; --palesand:#FBF6E6; --grey:#5A6472;
-                --red:#A3262A; --amber:#C77C02; --green:#2E7D32; --line:#C5CEDA; }
+                --red:#A3262A; --amber:#C77C02; --green:#2E7D32; --line:#C5CEDA; --quiet:#D5DAE1; }
         * { box-sizing:border-box; }
         body { margin:0; font-family:"Segoe UI",Helvetica,Arial,sans-serif; font-size:14px; color:#1D232B; background:#fff; }
         header.top { background:var(--navy); color:#fff; padding:8px 28px; font-weight:600; font-size:12px; letter-spacing:.06em;
@@ -58,7 +58,8 @@ public sealed class HtmlBookRenderer : IBookRenderer
         .badge { display:inline-block; color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:2px; }
         .small { color:var(--grey); font-size:12px; }
         .zoom { position:relative; overflow:hidden; border:1px solid var(--line); }
-        .zin { position:relative; transform-origin:50% 50%; transition:transform .15s; }
+        .zin { position:relative; transform-origin:0 0; transition:transform .12s; }
+        .zoom { cursor:zoom-in; user-select:none; } .zoom.zoomed { cursor:grab; } .zoom.dragging { cursor:grabbing; }
         .mk { position:absolute; width:0; height:0; transform-origin:0 0; }
         .mk i { position:absolute; left:-5px; top:-5px; width:10px; height:10px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 2px #000; }
         .mk.t i { left:-7px; top:-7px; width:14px; height:14px; border-radius:0; transform:rotate(45deg); background:var(--sand); border-color:var(--navy); }
@@ -72,7 +73,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
         """;
 
     /// <summary>2026-12-08: bump when the chapter HTML changes (every chapter is then rebuilt).</summary>
-    public int Version => 2; // 2: breadcrumb instead of "CHAPTER n"
+    // 2: breadcrumb instead of "CHAPTER n"; 3: wheel / click zoom + drag on the overview map; 4: positions DD + DMS + DDM;
+    // 5: fixed-target missions say "Targets", not "possible sites"
+    public int Version => 5;
 
     public string RenderChapter(MissionCatalog catalog, MissionEntry m, int number, IReadOnlyDictionary<SiteEntry, string> imagePaths,
         OverviewMap? overview, BookNav nav)
@@ -205,7 +208,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
         sb.Append("<h3>How to get this mission</h3><p>Slot one of the loadouts below. If another mission comes up: ")
           .Append("<b>F10 &rarr; Player mission &rarr; Select mission &rarr; ").Append(E(m.Name)).Append("</b>.</p>");
         sb.Append("</div><div class='card'><b class='t'>MISSION CARD</b><table>");
-        Row(sb, "Type", m.Type); Row(sb, "Difficulty", m.Difficulty); Row(sb, "Sites", $"{m.Sites.Count} possible (one is picked)");
+        Row(sb, "Type", m.Type); Row(sb, "Difficulty", m.Difficulty); Row(sb, m.SitePick ? "Sites" : "Targets", m.SitePick ? $"{m.Sites.Count} possible (one is picked)" : $"{m.Sites.Count} (fixed)");
         if (m.ThreatKinds.Count > 0) Row(sb, "Expect", string.Join(", ", m.ThreatKinds));
         if (m.Agent != null) Row(sb, "Support", $"Agent on the ground (check-in within {m.Agent.MenuNM.ToString(inv)} NM)");
         if (!string.IsNullOrWhiteSpace(m.Success)) Row(sb, "Success", m.Success);
@@ -235,7 +238,8 @@ public sealed class HtmlBookRenderer : IBookRenderer
                           .Append("%'><i></i><span>").Append(E(pm.Marker.Label)).Append("</span></div>");
                     sb.Append("</div></div><div class='zoombar'>Zoom <input type='range' min='1' max='4' step='0.25' value='1' oninput='mbZoom(this)'>")
                       .Append("<span class='zt'>1x &mdash; ").Append(ov.WidthKm.ToString("0", inv)).Append(" km across</span>")
-                      .Append("<label><input type='checkbox' checked onchange='mbLabels(this)'> Labels</label></div></div>");
+                      .Append("<label><input type='checkbox' checked onchange='mbLabels(this)'> Labels</label></div>")
+                      .Append("<div class='small'>Wheel or click to zoom in at the pointer, right-click to zoom out, drag to move.</div></div>");
                 }
                 if (ov != null)
                     sb.Append("<div class='cap'><b>Overview</b> &mdash; gold diamond: target area")
@@ -249,11 +253,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
                 sb.Append("</table><p class='small'>* Owner when the catalog was exported; airfields can change hands. Today's owners and ")
                   .Append("closures are in the Intel Update.</p></div></div>");
             }
-            sb.Append("<h3>Possible target areas</h3><table><tr><th>#</th><th>Site</th><th>Position</th><th>What</th></tr>");
+            sb.Append("<h3>").Append(m.SitePick ? "Possible target areas" : "Targets").Append("</h3><table><tr><th>#</th><th>")
+              .Append(m.SitePick ? "Site" : "Target").Append("</th><th>Position</th><th>What</th></tr>");
             int i = 0;
             foreach (var s in m.Sites)
                 sb.Append("<tr><td>").Append(++i).Append("</td><td>").Append(E(s.Name)).Append("</td><td>")
-                  .Append(s.Lat.ToString("F5", inv)).Append(" N, ").Append(s.Lon.ToString("F5", inv)).Append(" E</td><td>")
+                  .Append(Pos(s.Lat, s.Lon)).Append("</td><td>")
                   .Append(E(s.Label)).Append("</td></tr>");
             sb.Append("</table>");
             i = 0;
@@ -265,7 +270,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
                   .Append("'><div class='cap'><b>Figure ").Append(i).Append("</b> &mdash; ").Append(E(s.Name))
                   .Append(". ").Append((2 * s.RadiusKm).ToString("0.#", inv)).Append(" km across, north up. Red ring: site centre.</div></div>")
                   .Append("<div><div class='kick'>FIGURE ").Append(i).Append("</div><h3>").Append(E(s.Name)).Append("</h3><table>");
-                Row(sb, "Position", $"{s.Lat.ToString("F5", inv)} N, {s.Lon.ToString("F5", inv)} E");
+                RowHtml(sb, "Position", Pos(s.Lat, s.Lon));
                 Row(sb, "What", s.Label); Row(sb, "Radius", $"{s.RadiusKm.ToString("0.#", inv)} km");
                 sb.Append("</table>");
                 if (!string.IsNullOrWhiteSpace(s.Notes)) sb.Append("<div class='note'><b>Analyst notes</b><br>").Append(E(s.Notes)).Append("</div>");
@@ -340,12 +345,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
         sb.Append("<h3>Targets</h3><table><tr><th>Target</th><th>Position</th><th>Status</th></tr>");
         foreach (var t in intel.Targets)
             sb.Append("<tr><td>").Append(E(t.Name)).Append("</td><td>")
-              .Append(t.Lat == 0 && t.Lon == 0 ? "&mdash;" : t.Lat.ToString("F5", inv) + " N, " + t.Lon.ToString("F5", inv) + " E").Append("</td><td>")
-              .Append(t.Destroyed ? Badge("DESTROYED", "--green") : Badge("STANDING", "--red")).Append("</td></tr>");
+              .Append(t.Lat == 0 && t.Lon == 0 ? "&mdash;" : Pos(t.Lat, t.Lon)).Append("</td><td>")
+              .Append(t.Destroyed ? Badge("DESTROYED", "--red") : QuietBadge("STANDING")).Append("</td></tr>");
         sb.Append("</table><div class='banner'>THREAT ASSESSMENT</div><table><tr><th>Kind</th><th>Threat</th><th>Where</th><th>Status</th><th>Note</th></tr>");
         foreach (var t in intel.Threats)
             sb.Append("<tr><td>").Append(E(t.Kind)).Append("</td><td>").Append(E(t.Name)).Append("</td><td>").Append(E(t.Where)).Append("</td><td>")
-              .Append(Badge(t.Status, StatusColour(t.Status))).Append("</td><td>").Append(E(t.Note)).Append("</td></tr>");
+              .Append(StatusBadge(t.Status)).Append("</td><td>").Append(E(t.Note)).Append("</td></tr>");
         sb.Append("</table>");
         // 2026-12-08: today's airfields near the site -- owner NOW, closed runways
         if (intel.Site is { Airfields.Count: > 0 })
@@ -355,20 +360,25 @@ public sealed class HtmlBookRenderer : IBookRenderer
                 sb.Append("<tr><td>").Append(E(a.Name)).Append("</td><td>").Append(a.DistNM.ToString("0", inv)).Append(" NM / ")
                   .Append(a.BearingDeg.ToString("000", inv)).Append("&deg;</td><td>")
                   .Append(Badge(a.Side.ToUpperInvariant(), a.Side == "red" ? "--red" : a.Side == "blue" ? "--steel" : "--grey")).Append("</td><td>")
-                  .Append(a.Roles.Contains("RUNWAY CLOSED") ? Badge("RUNWAY CLOSED", "--green") : "open").Append("</td></tr>");
+                  .Append(a.Roles.Contains("RUNWAY DESTROYED") ? Badge("RUNWAY DESTROYED", "--red") : Badge("OPEN", "--green"))
+                  .Append(a.Roles.Contains("WAREHOUSE DESTROYED") ? " " + Badge("WAREHOUSE DESTROYED", "--red") : "").Append("</td></tr>");
             sb.Append("</table>");
         }
         sb.Append("</main></body></html>");
         return sb.ToString();
     }
 
-    private static string StatusColour(string status) => status.ToUpperInvariant() switch
+    /// <summary>2026-12-08 (George, trying): red = what needs your attention -- a threat that is ACTIVE (or back in
+    /// service); quiet grey = a threat that is out (grounded, destroyed). Targets: DESTROYED red, STANDING grey.</summary>
+    private static string StatusBadge(string status) => status.ToUpperInvariant() switch
     {
-        "ACTIVE" => "--red",
-        "BACK IN SERVICE" => "--amber",
-        "GROUNDED" or "DESTROYED" or "DOWN" => "--green",
-        _ => "--steel",
+        "ACTIVE" or "BACK IN SERVICE" => Badge(status, "--red"),
+        "GROUNDED" or "DESTROYED" or "DOWN" => QuietBadge(status),
+        _ => Badge(status, "--steel"),
     };
+
+    /// <summary>A grey badge with black text: present, nothing to act on.</summary>
+    private static string QuietBadge(string text) => $"<span class='badge' style='background:var(--quiet);color:#1D232B'>{E(text)}</span>";
 
     /// <summary>2026-12-08: the "AS OF" rows -- how fresh each source is, with a live "(n min ago)".</summary>
     private static void AsOf(StringBuilder sb, string threatsWritten, string gameTime, string saved, string flying, bool inSortie)
@@ -378,6 +388,43 @@ public sealed class HtmlBookRenderer : IBookRenderer
         RowHtml(sb, "Campaign saved", string.IsNullOrEmpty(saved) ? "never" : When(saved));
         if (!string.IsNullOrEmpty(flying))
             RowHtml(sb, "Flying now", E(flying) + (inSortie ? "<br><span class='small'>sortie open: its kills are kept after a safe landing</span>" : ""));
+    }
+
+    /// <summary>
+    /// 2026-12-08: a position in the three common forms, one per line: decimal degrees, degrees-minutes-seconds (charts,
+    /// the F10 map) and degrees + decimal minutes (DDM -- what the Hornet's UFC takes, the kneeboard's form).
+    /// </summary>
+    private static string Pos(double lat, double lon) =>
+        "<span class='pos'>" + E(Dd(lat, 'N', 'S') + ", " + Dd(lon, 'E', 'W')) + "<br><span class='small'>DMS</span> " +
+        E(Dms(lat, 'N', 'S', 2) + " " + Dms(lon, 'E', 'W', 3)) + "<br><span class='small'>DDM</span> " +
+        E(Ddm(lat, 'N', 'S', 2) + " " + Ddm(lon, 'E', 'W', 3)) + "</span>";
+
+    private static string Dd(double v, char pos, char neg) =>
+        Math.Abs(v).ToString("F5", CultureInfo.InvariantCulture) + "\u00B0 " + (v < 0 ? neg : pos);
+
+    /// <summary>N 27°09'13.6" (seconds to 0.1; degrees padded to 2 / 3 digits).</summary>
+    private static string Dms(double v, char pos, char neg, int degDigits)
+    {
+        double a = Math.Abs(v);
+        int d = (int)a;
+        double mFull = (a - d) * 60;
+        int m = (int)mFull;
+        double sec = Math.Round((mFull - m) * 60, 1);
+        if (sec >= 60) { sec = 0; m++; }
+        if (m >= 60) { m = 0; d++; }
+        return $"{(v < 0 ? neg : pos)} {d.ToString(new string('0', degDigits), CultureInfo.InvariantCulture)}\u00B0" +
+               $"{m:00}'{sec.ToString("00.0", CultureInfo.InvariantCulture)}\"";
+    }
+
+    /// <summary>N 27°09.227' (minutes to 0.001 -- about 2 m).</summary>
+    private static string Ddm(double v, char pos, char neg, int degDigits)
+    {
+        double a = Math.Abs(v);
+        int d = (int)a;
+        double m = Math.Round((a - d) * 60, 3);
+        if (m >= 60) { m = 0; d++; }
+        return $"{(v < 0 ? neg : pos)} {d.ToString(new string('0', degDigits), CultureInfo.InvariantCulture)}\u00B0" +
+               $"{m.ToString("00.000", CultureInfo.InvariantCulture)}'";
     }
 
     /// <summary>A PC time "yyyy-MM-dd HH:mm[:ss]" plus a span the page script turns into "(n min ago)".</summary>
@@ -398,10 +445,35 @@ public sealed class HtmlBookRenderer : IBookRenderer
     /// <summary>The overview zoom: the map scales, every marker is counter-scaled (same size on screen), the caption
     /// says how much ground is shown.</summary>
     private const string Js = """
-        function mbZoom(r){var box=r.closest('.ovw');var z=parseFloat(r.value);
-          box.querySelector('.zin').style.transform='scale('+z+')';
-          box.querySelectorAll('.mk').forEach(function(m){m.style.transform='scale('+(1/z)+')';});
-          box.querySelector('.zt').textContent=z+'x \u2014 '+Math.round(parseFloat(box.dataset.km)/z)+' km across';}
+        // 2026-12-08: overview map zoom -- the slider, the mouse wheel (at the pointer), a click (in; right-click or
+        // Shift+click out), drag to move. State per map: box._s = { z, x, y } (scale, offset in px; origin top-left).
+        function mbState(box){return box._s||(box._s={z:1,x:0,y:0});}
+        function mbApply(box){var s=mbState(box),v=box.querySelector('.zoom'),W=v.clientWidth,H=v.clientHeight;
+          s.x=Math.min(0,Math.max(W-W*s.z,s.x));s.y=Math.min(0,Math.max(H-H*s.z,s.y));
+          box.querySelector('.zin').style.transform='translate('+s.x+'px,'+s.y+'px) scale('+s.z+')';
+          box.querySelectorAll('.mk').forEach(function(m){m.style.transform='scale('+(1/s.z)+')';});
+          v.classList.toggle('zoomed',s.z>1);
+          var r=box.querySelector('input[type=range]');if(r)r.value=s.z;
+          box.querySelector('.zt').textContent=(Math.round(s.z*100)/100)+'x \u2014 '+Math.round(parseFloat(box.dataset.km)/s.z)+' km across';}
+        function mbSet(box,z,px,py){var s=mbState(box),v=box.querySelector('.zoom');z=Math.min(4,Math.max(1,z));
+          if(px===undefined){px=v.clientWidth/2;py=v.clientHeight/2;}
+          var cx=(px-s.x)/s.z,cy=(py-s.y)/s.z;s.x=px-cx*z;s.y=py-cy*z;s.z=z;mbApply(box);}
+        function mbZoom(r){mbSet(r.closest('.ovw'),parseFloat(r.value));}
+        window.addEventListener('load',function(){document.querySelectorAll('.ovw').forEach(function(box){
+          var v=box.querySelector('.zoom'),zin=box.querySelector('.zin'),drag=null;
+          function at(e){var b=v.getBoundingClientRect();return [e.clientX-b.left,e.clientY-b.top];}
+          v.addEventListener('wheel',function(e){e.preventDefault();var p=at(e);
+            mbSet(box,mbState(box).z*(e.deltaY<0?1.25:0.8),p[0],p[1]);},{passive:false});
+          v.addEventListener('mousedown',function(e){if(e.button!==0)return;e.preventDefault();var s=mbState(box);
+            drag={x:e.clientX,y:e.clientY,sx:s.x,sy:s.y,moved:false};});
+          window.addEventListener('mousemove',function(e){if(!drag)return;var dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+            if(!drag.moved&&Math.abs(dx)+Math.abs(dy)>4){drag.moved=true;zin.style.transition='none';v.classList.add('dragging');}
+            if(!drag.moved)return;var s=mbState(box);s.x=drag.sx+dx;s.y=drag.sy+dy;mbApply(box);});
+          window.addEventListener('mouseup',function(e){if(!drag)return;var d=drag;drag=null;zin.style.transition='';
+            v.classList.remove('dragging');if(d.moved)return;var p=at(e);
+            mbSet(box,mbState(box).z*(e.shiftKey?0.67:1.5),p[0],p[1]);});
+          v.addEventListener('contextmenu',function(e){e.preventDefault();var p=at(e);mbSet(box,mbState(box).z*0.67,p[0],p[1]);});
+        });});
         function mbLabels(c){c.closest('.ovw').classList.toggle('nolab',!c.checked);}
         function mbAgo(){document.querySelectorAll('.ago').forEach(function(e){
           var m=Math.round((Date.now()-new Date(e.dataset.t).getTime())/60000);

@@ -68,7 +68,8 @@ public static class BattlefieldBuilder
         }
         else if (active is { HasSite: true })
         {
-            px = active.X; pz = active.Z; site = Nearest(active.X, active.Z); row.Area = active.Site; pick = "the game's pick (flying now)";
+            px = active.X; pz = active.Z; site = Nearest(active.X, active.Z); row.Area = active.Site;
+            pick = m.SitePick ? "the game's pick (flying now)" : "fixed targets (flying now)";
         }
         else if (saved != null && (saved.X != 0 || saved.Z != 0))
         {
@@ -77,7 +78,8 @@ public static class BattlefieldBuilder
         }
         else if (m.Sites.Count > 0)
         {
-            site = m.Sites[0]; row.Area = site.Name; pick = m.Sites.Count > 1 ? "first candidate (not picked yet)" : "";
+            site = m.Sites[0]; row.Area = site.Name;
+            pick = !m.SitePick ? "fixed targets (all count)" : m.Sites.Count > 1 ? "first candidate (not picked yet)" : "";
             if (site.X != 0 || site.Z != 0) { px = site.X; pz = site.Z; }
         }
         row.HasPosition = px.HasValue;
@@ -104,7 +106,8 @@ public static class BattlefieldBuilder
             {
                 var b = threats?.Bases.FirstOrDefault(bb => bb.Name == a.Name);
                 var roles = new List<string>(a.Roles);
-                if (b?.RunwayClosed == true) roles.Add("RUNWAY CLOSED");
+                if (b?.RunwayClosed == true) roles.Add("RUNWAY DESTROYED");
+                if (b?.WarehouseAlive == false) roles.Add("WAREHOUSE DESTROYED");
                 copy.Airfields.Add(new AirfieldEntry { Name = a.Name, Lat = a.Lat, Lon = a.Lon, DistNM = a.DistNM, BearingDeg = a.BearingDeg,
                                                        Side = b?.Side ?? a.Side, Roles = roles });
             }
@@ -115,9 +118,13 @@ public static class BattlefieldBuilder
         if (siteIndex < 0 && active is { Parts.Count: > 0 })
             foreach (var p in active.Parts)
                 intel.Targets.Add(new TargetState { Name = PartName(p.Role, p.Type), Lat = p.Lat, Lon = p.Lon, Destroyed = p.Dead });
-        else if (siteIndex < 0 && saved != null)
+        else if (siteIndex < 0 && saved != null && saved.Parts.Count > 0)
             foreach (var p in saved.Parts)
                 intel.Targets.Add(new TargetState { Name = PartName(p.Role, p.Type), Destroyed = save.DeadScenery.Contains(p.Id) });
+        else if (!m.SitePick) // 2026-12-08: fixed targets -- each one, destroyed if the save has its map object dead
+            foreach (var s in siteIndex >= 0 && site != null ? new List<SiteEntry> { site } : m.Sites)
+                intel.Targets.Add(new TargetState { Name = s.Name, Lat = s.Lat, Lon = s.Lon,
+                                                    Destroyed = !string.IsNullOrEmpty(s.Id) && save.DeadScenery.Contains(s.Id) });
         foreach (var s in row.SamsCovering) intel.Threats.Add(new ThreatState { Kind = "SAM", Name = s, Status = "ACTIVE", Note = "Covers the target" });
         foreach (var s in row.InterceptorsCovering) intel.Threats.Add(new ThreatState { Kind = "Interceptors", Name = s, Status = "ACTIVE", Note = "Inside its scramble zone" });
         foreach (var s in row.AaaNear) intel.Threats.Add(new ThreatState { Kind = "AAA", Name = s, Status = "ACTIVE", Note = "Stay above 10,000 ft" });
@@ -146,7 +153,9 @@ public static class BattlefieldBuilder
             if (Hostile(b.Side) && b.HasChief && flights > 0 && !b.RunwayClosed && d <= b.ZoneNM)
                 row.InterceptorsCovering.Add($"{b.Name} ({d:0} NM: {string.Join(", ", b.Interceptors.Where(i => i.Flights > 0).Select(i => i.Type))})");
             if (Hostile(b.Side) && b.RunwayClosed && d <= DownNearNM)
-                row.Down.Add($"{b.Name} runway closed" + (string.IsNullOrEmpty(b.RepairDate) ? "" : $" (repaired ~{b.RepairDate})"));
+                row.Down.Add($"{b.Name} runway destroyed (craters)" + (string.IsNullOrEmpty(b.RepairDate) ? "" : $" -- repaired ~{b.RepairDate}"));
+            if (Hostile(b.Side) && b.WarehouseAlive == false && d <= DownNearNM) // 2026-12-08: no resupply, nothing repaired
+                row.Down.Add($"{b.Name} warehouse destroyed -- no resupply, no repairs while it is down");
         }
         foreach (var a in t.Aaa.Where(q => Hostile(q.Side)))
         {

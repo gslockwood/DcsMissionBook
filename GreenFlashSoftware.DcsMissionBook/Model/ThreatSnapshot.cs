@@ -87,8 +87,11 @@ public sealed class BaseInfo
     /// <summary>True when the side's chief can scramble its alert flights.</summary>
     public bool HasChief { get; set; }
     public double ZoneNM { get; set; } = 60;
+    /// <summary>DCS reported the runway destroyed (craters) -- MOOSE then launches nothing from this base.</summary>
     public bool RunwayClosed { get; set; }
     public string RepairDate { get; set; } = "";
+    /// <summary>2026-12-08: the base's warehouse alive? (null = unknown). Dead: no resupply, nothing here is repaired.</summary>
+    public bool? WarehouseAlive { get; set; }
 }
 
 public sealed class InterceptorSquadron

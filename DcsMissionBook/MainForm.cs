@@ -58,7 +58,7 @@ public sealed class MainForm : Form
         var field = new ToolStripButton("Battlefield") { ToolTipText = "Every mission: progress, what covers it, what to do first" };
         var intel = new ToolStripButton("Intel Update") { ToolTipText = "The picked mission today: its site, targets left, threats, airfields" };
         var one = new ToolStripButton("Chapter") { ToolTipText = "The picked mission's Mission Book chapter (rewritten from the catalog)" };
-        var book = new ToolStripButton("Mission Book") { ToolTipText = "Updates the chapters that changed, then opens the contents" };
+        var book = new ToolStripButton("Build Mission Book") { ToolTipText = "Builds the book -- rewrites only the chapters that changed -- then opens the contents" };
         bar.Items.AddRange(new ToolStripItem[]
         {
             field,
@@ -79,7 +79,7 @@ public sealed class MainForm : Form
         toolsMenu.DropDownItems.Add("&Preferences...", null, async (_, _) => await ShowPreferencesAsync());
         // 2026-12-08: Book -- update / open it, and the two ways to share it (one PDF; a .zip of the HTML book)
         var bookMenu = new ToolStripMenuItem("&Book");
-        bookMenu.DropDownItems.Add("&Update and open Mission Book", null, async (_, _) => await BuildAsync(null));
+        bookMenu.DropDownItems.Add("&Build Mission Book", null, async (_, _) => await BuildAsync(null));
         bookMenu.DropDownItems.Add(new ToolStripSeparator());
         bookMenu.DropDownItems.Add("Export whole book as &PDF...", null, async (_, _) => await ExportPdfAsync());
         bookMenu.DropDownItems.Add("Export book as .&zip...", null, async (_, _) => await ExportZipAsync());
@@ -329,7 +329,7 @@ public sealed class MainForm : Form
         {
             string page = await _builder.BuildPrintAsync(_catalog, _settings.OutputDir, _cts.Token);
             _status.Text = "Making the PDF -- the whole book takes a little while...";
-            await _web.EnsureCoreWebView2Async();
+            await InitWebAsync();
             if( !await NavigateAndWaitAsync(page) ) throw new InvalidOperationException("the print page did not load");
             await Task.Delay(800); // (pictures settle)
             bool outline = await PrintWithOutlineAsync(dlg.FileName);
@@ -420,9 +420,19 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>2026-12-08: the browser pane WITHOUT graphics acceleration (--disable-gpu): these pages do not need the
+    /// GPU, and beside DCS on a 6 GB card every MB of video memory counts. Created once.</summary>
+    private Task? _webInit;
+    private Task InitWebAsync() => _webInit ??= InitWebCoreAsync();
+    private async Task InitWebCoreAsync()
+    {
+        var env = await CoreWebView2Environment.CreateAsync(null, null, new CoreWebView2EnvironmentOptions("--disable-gpu"));
+        await _web.EnsureCoreWebView2Async(env);
+    }
+
     private async Task ShowAsync(string file)
     {
-        await _web.EnsureCoreWebView2Async();
+        await InitWebAsync();
         _web.CoreWebView2.Navigate(new Uri(file).AbsoluteUri);
     }
 }

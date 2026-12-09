@@ -43,8 +43,11 @@ public sealed class MissionEntry
     public string Success { get; set; } = "";
     /// <summary>Hand-written book text from the mission file (optional Book = { Situation, Notes }).</summary>
     public BookText? Book { get; set; }
-    /// <summary>Every place the mission can be flown (one is picked at mission start).</summary>
+    /// <summary>Every place the mission can be flown (one is picked at mission start) -- or, when SitePick is false,
+    /// its fixed targets (all of them count).</summary>
     public List<SiteEntry> Sites { get; set; } = new();
+    /// <summary>2026-12-08: true = the game picks ONE of the Sites; false = the Sites are fixed targets, all in play.</summary>
+    public bool SitePick { get; set; } = true;
     public AgentInfo? Agent { get; set; }
     /// <summary>Kinds of threat to expect (static: "SAM", "Interceptors", "AAA" ...) -- never their status.</summary>
     public List<string> ThreatKinds { get; set; } = new();
@@ -68,6 +71,8 @@ public sealed class SiteEntry
     public string Label { get; set; } = "";
     public string Recipe { get; set; } = "";
     public string Notes { get; set; } = "";
+    /// <summary>2026-12-08: a fixed map-object target's id (marked destroyed from the campaign save), else null.</summary>
+    public string? Id { get; set; }
     /// <summary>Airfields within 100 NM of the site, nearest first (side = owner when the catalog was exported).</summary>
     public List<AirfieldEntry> Airfields { get; set; } = new();
 }
