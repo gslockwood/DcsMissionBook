@@ -121,7 +121,9 @@ public static class BattlefieldBuilder
         else if (siteIndex < 0 && saved != null && saved.Parts.Count > 0)
             foreach (var p in saved.Parts)
                 intel.Targets.Add(new TargetState { Name = PartName(p.Role, p.Type), Destroyed = save.DeadScenery.Contains(p.Id) });
-        else if (!m.SitePick) // 2026-12-08: fixed targets -- each one, destroyed if the save has its map object dead
+        // 2026-12-08: fixed map-object targets -- each one, destroyed if the save has its map object dead (2026-12-09:
+        // only when they ARE map objects -- a group target's fate is not in the save, so no list rather than a wrong one)
+        else if (!m.SitePick && m.Sites.Any(q => !string.IsNullOrEmpty(q.Id)))
             foreach (var s in siteIndex >= 0 && site != null ? new List<SiteEntry> { site } : m.Sites)
                 intel.Targets.Add(new TargetState { Name = s.Name, Lat = s.Lat, Lon = s.Lon,
                                                     Destroyed = !string.IsNullOrEmpty(s.Id) && save.DeadScenery.Contains(s.Id) });

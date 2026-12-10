@@ -39,13 +39,22 @@ public sealed class BookBuilder
     private void Step() => Progress?.Invoke(++_done, _total);
 
     public const string MasterName = "Mission Book";
+
+    /// <summary>2026-12-09: writes book.css / book.js into the output folder (every page links them). Cheap; done by
+    /// every build, so a look change reaches every page without rewriting any.</summary>
+    private void WriteAssets(string outputDir)
+    {
+        Directory.CreateDirectory(outputDir);
+        File.WriteAllText(Path.Combine(outputDir, "book.css"), _renderer.Stylesheet);
+        File.WriteAllText(Path.Combine(outputDir, "book.js"), _renderer.Script);
+    }
     public const string ChapterFolder = "Missions";
 
     /// <summary>The whole book (only = null: returns the master page) or one mission's chapter, always rewritten
     /// (returns the chapter file). The master is rewritten either way.</summary>
     public async Task<string> BuildBookAsync(MissionCatalog catalog, string outputDir, MissionEntry? only = null, CancellationToken ct = default)
     {
-        Directory.CreateDirectory(outputDir);
+        WriteAssets(outputDir);
         string chapDir = Path.Combine(outputDir, ChapterFolder);
         Directory.CreateDirectory(chapDir);
         var missions = only is null ? catalog.Missions : new List<MissionEntry> { only };
@@ -123,9 +132,9 @@ public sealed class BookBuilder
     /// 2026-12-08: the WHOLE book as one page for the PDF (&lt;outputDir&gt;\Mission Book (print).html): cover, contents,
     /// every chapter on a new page, pictures as smaller copies in Images\print. Returns the page.
     /// </summary>
-    public async Task<string> BuildPrintAsync(MissionCatalog catalog, string outputDir, CancellationToken ct = default)
+    public async Task<string> BuildPrintAsync(MissionCatalog catalog, string outputDir, CancellationToken ct = default, bool colour = false)
     {
-        Directory.CreateDirectory(outputDir);
+        WriteAssets(outputDir);
         var missions = catalog.Missions;
         int pictures = missions.Sum(m => m.Sites.Count) + (_overview is null ? 0 : missions.Count(m => m.Sites.Count > 0));
         _done = 0;
@@ -149,8 +158,9 @@ public sealed class BookBuilder
             Step();
         }
         string? cover = missions.SelectMany(m => m.Sites).Select(s => small.GetValueOrDefault(s)).FirstOrDefault(x => x != null);
-        string file = Path.Combine(outputDir, PrintName + _renderer.Extension);
-        await File.WriteAllTextAsync(file, _renderer.RenderPrint(catalog, small, smallMaps, cover), ct);
+        // 2026-12-09: plain or colour (the book's folder look) -- separate pages, so neither overwrites the other
+        string file = Path.Combine(outputDir, PrintName + (colour ? " colour" : "") + _renderer.Extension);
+        await File.WriteAllTextAsync(file, _renderer.RenderPrint(catalog, small, smallMaps, cover, colour), ct);
         _done = _total - 1;
         Step();
         Log?.Invoke($"Print page written: {file}");
@@ -192,7 +202,8 @@ public sealed class BookBuilder
     {
         string master = Path.Combine(outputDir, MasterName + _renderer.Extension);
         if (!File.Exists(master)) throw new FileNotFoundException("Build the Mission Book first.", master);
-        var files = new List<string> { master };
+        WriteAssets(outputDir);
+        var files = new List<string> { master, Path.Combine(outputDir, "book.css"), Path.Combine(outputDir, "book.js") };
         string chapDir = Path.Combine(outputDir, ChapterFolder), imgDir = Path.Combine(outputDir, "Images");
         if (Directory.Exists(chapDir)) files.AddRange(Directory.GetFiles(chapDir));
         if (Directory.Exists(imgDir)) files.AddRange(Directory.GetFiles(imgDir)); // (top level only: Images\print stays out)
@@ -252,7 +263,7 @@ public sealed class BookBuilder
     public async Task<string> BuildBattlefieldAsync(MissionCatalog catalog, CampaignSave save, ThreatSnapshot? threats, string outputDir,
         string playerSide = "blue", CancellationToken ct = default)
     {
-        Directory.CreateDirectory(outputDir);
+        WriteAssets(outputDir);
         var rows = Battlefield.BattlefieldBuilder.Build(catalog, save, threats, playerSide);
         string file = Path.Combine(outputDir, "Battlefield" + _renderer.Extension);
         await File.WriteAllTextAsync(file, _renderer.RenderBattlefield(catalog, rows, save.Saved, threats), ct);
@@ -262,7 +273,7 @@ public sealed class BookBuilder
 
     public async Task<string> BuildIntelAsync(IntelState intel, string outputDir, CancellationToken ct = default)
     {
-        Directory.CreateDirectory(outputDir);
+        WriteAssets(outputDir);
         string? img = null;
         if (intel.Site != null)
         {
@@ -303,12 +314,23 @@ public sealed class BookBuilder
         string cache = Path.Combine(outputDir, "Images");
         foreach (var m in missions)
         {
-            if (m.Sites.Count == 0) continue;
-            double lat = m.Sites.Average(s => s.Lat), lon = m.Sites.Average(s => s.Lon);
+            // 2026-12-09: the extent covers the sites AND the map's features (routes, zones, rings); airfields add
+            // context up to ~120 km out, not further (a 200 km route is not shrunk to fit every airfield)
+            var feats = m.Sites.Select(s => (s.Lat, s.Lon)).Concat(m.Map?.AllPoints() ?? Enumerable.Empty<(double Lat, double Lon)>()).ToList();
+            if (feats.Count == 0) continue;
+            double lat = (feats.Min(f => f.Lat) + feats.Max(f => f.Lat)) / 2, lon = (feats.Min(f => f.Lon) + feats.Max(f => f.Lon)) / 2;
             var fields = m.Sites.SelectMany(s => s.Airfields).GroupBy(a => a.Name).Select(g => g.First()).ToList();
-            double farKm = fields.Count == 0 ? 0 : fields.Max(a => Distance(lat, lon, a.Lat, a.Lon));
-            double radiusKm = Math.Clamp(farKm + 15, 40, 200);
+            double featKm = feats.Max(f => Distance(lat, lon, f.Lat, f.Lon));
+            foreach (var r in m.Map?.Rings ?? new List<MapRing>())
+                featKm = Math.Max(featKm, Distance(lat, lon, r.Lat, r.Lon) + Math.Min(r.RadiusNM * 1.852, 60));
+            double fieldKm = fields.Count == 0 ? 0 : Math.Min(fields.Max(a => Distance(lat, lon, a.Lat, a.Lon)), 120);
+            double radiusKm = Math.Clamp(Math.Max(featKm, fieldKm) + 15, 40, 250);
             var markers = new List<MapMarker>();
+            foreach (var p in m.Map?.Points ?? new List<MapPoint>())
+                markers.Add(new MapMarker(p.Lat, p.Lon, p.Name, p.Kind switch
+                {
+                    "start" => MarkerKind.Start, "end" => MarkerKind.End, "aaa" => MarkerKind.Aaa, _ => MarkerKind.Feature,
+                }));
             foreach (var s in m.Sites.GroupBy(s => s.Name).Select(g => g.First()))
                 markers.Add(new MapMarker(s.Lat, s.Lon, s.Name, MarkerKind.Target));
             foreach (var a in fields)

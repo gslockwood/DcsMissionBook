@@ -49,6 +49,8 @@ public sealed class MissionEntry
     /// <summary>2026-12-08: true = the game picks ONE of the Sites; false = the Sites are fixed targets, all in play.</summary>
     public bool SitePick { get; set; } = true;
     public AgentInfo? Agent { get; set; }
+    /// <summary>2026-12-09: what the briefing map draws beyond the sites -- routes, zones, threat rings (null = none).</summary>
+    public MissionMap? Map { get; set; }
     /// <summary>Kinds of threat to expect (static: "SAM", "Interceptors", "AAA" ...) -- never their status.</summary>
     public List<string> ThreatKinds { get; set; } = new();
 }
@@ -89,6 +91,57 @@ public sealed class AirfieldEntry
     public string Side { get; set; } = "";
     /// <summary>What its land command flies: "interceptors", "CAP", "strike", "tanker", "AWACS", "EWR".</summary>
     public List<string> Roles { get; set; } = new();
+}
+
+/// <summary>
+/// 2026-12-09: a mission's map features (Lua MissionCatalogExport.mapOf). Points: start | end | bridge | port | orbit |
+/// area | target | sam | aaa. Lines: road | rail | air (the real road / rail path). Areas: restricted | patrol.
+/// Rings: sam (missile range, by Side) | area. Threats are as at the catalog export (session start).
+/// </summary>
+public sealed class MissionMap
+{
+    public List<MapPoint> Points { get; set; } = new();
+    public List<MapLine> Lines { get; set; } = new();
+    public List<MapLine> Areas { get; set; } = new();
+    public List<MapRing> Rings { get; set; } = new();
+
+    /// <summary>Every lat / lon the map must show (its extent).</summary>
+    public IEnumerable<(double Lat, double Lon)> AllPoints() =>
+        Points.Select(p => (p.Lat, p.Lon))
+              .Concat(Lines.SelectMany(l => l.Pts).Select(q => (q.Lat, q.Lon)))
+              .Concat(Areas.SelectMany(a => a.Pts).Select(q => (q.Lat, q.Lon)));
+}
+
+public sealed class MapPoint
+{
+    public string Kind { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Side { get; set; } = "";
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+}
+
+public sealed class LatLon
+{
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+}
+
+public sealed class MapLine
+{
+    public string Kind { get; set; } = "";
+    public string Name { get; set; } = "";
+    public List<LatLon> Pts { get; set; } = new();
+}
+
+public sealed class MapRing
+{
+    public string Kind { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Side { get; set; } = "";
+    public double Lat { get; set; }
+    public double Lon { get; set; }
+    public double RadiusNM { get; set; }
 }
 
 public sealed class AgentInfo

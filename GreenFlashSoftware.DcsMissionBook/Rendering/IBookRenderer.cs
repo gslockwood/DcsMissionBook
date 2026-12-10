@@ -9,6 +9,9 @@ public interface IBookRenderer
     string Extension { get; }
     /// <summary>2026-12-08: bump when a chapter's look changes -- every chapter is rebuilt (it is in each fingerprint).</summary>
     int Version { get; }
+    /// <summary>2026-12-09: the shared stylesheet (book.css) and script (book.js) every page links.</summary>
+    string Stylesheet { get; }
+    string Script { get; }
     /// <summary>2026-12-08: one mission's chapter file. imagePaths: site -> marked satellite JPG; overview: its map (both
     /// paths RELATIVE to the chapter file); nav: links to the contents and the chapters before / after.</summary>
     string RenderChapter(MissionCatalog catalog, MissionEntry m, int number, IReadOnlyDictionary<SiteEntry, string> imagePaths,
@@ -18,7 +21,7 @@ public interface IBookRenderer
     /// <summary>2026-12-08: the WHOLE book as one page for printing to PDF -- cover, contents (links inside the page),
     /// every chapter on a new page. Picture paths relative to the page.</summary>
     string RenderPrint(MissionCatalog catalog, IReadOnlyDictionary<SiteEntry, string> imagePaths,
-        IReadOnlyDictionary<MissionEntry, Imagery.OverviewMap> overviews, string? coverImage);
+        IReadOnlyDictionary<MissionEntry, Imagery.OverviewMap> overviews, string? coverImage, bool colour = false);
     /// <summary>The Battlefield: every mission's progress and what covers it (2026-12-08). threats: null = no snapshot yet.</summary>
     string RenderBattlefield(MissionCatalog catalog, IReadOnlyList<Battlefield.MissionStatus> rows, string saved, ThreatSnapshot? threats);
 

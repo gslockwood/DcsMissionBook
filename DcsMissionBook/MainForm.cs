@@ -81,7 +81,8 @@ public sealed class MainForm : Form
         var bookMenu = new ToolStripMenuItem("&Book");
         bookMenu.DropDownItems.Add("&Build Mission Book", null, async (_, _) => await BuildAsync(null));
         bookMenu.DropDownItems.Add(new ToolStripSeparator());
-        bookMenu.DropDownItems.Add("Export whole book as &PDF...", null, async (_, _) => await ExportPdfAsync());
+        bookMenu.DropDownItems.Add("Export whole book as &PDF (plain)...", null, async (_, _) => await ExportPdfAsync(colour: false));
+        bookMenu.DropDownItems.Add("Export whole book as PDF (&colour, like the book)...", null, async (_, _) => await ExportPdfAsync(colour: true));
         bookMenu.DropDownItems.Add("Export book as .&zip...", null, async (_, _) => await ExportZipAsync());
         var helpMenu = new ToolStripMenuItem("&Help");
         helpMenu.DropDownItems.Add("&About DCS Mission Book", null, (_, _) => { using var f = new AboutForm(_settings); f.ShowDialog(this); });
@@ -318,16 +319,16 @@ public sealed class MainForm : Form
     /// the browser pane loads it and prints it to PDF -- first through Chromium's printToPDF with a bookmark per heading,
     /// else WebView2's plain PrintToPdfAsync. The PDF then shows in the pane.
     /// </summary>
-    private async Task ExportPdfAsync()
+    private async Task ExportPdfAsync(bool colour)
     {
         if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
-        using var dlg = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", FileName = BookBuilder.MasterName + ".pdf", InitialDirectory = _settings.OutputDir };
+        using var dlg = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", FileName = BookBuilder.MasterName + (colour ? " (colour)" : "") + ".pdf", InitialDirectory = _settings.OutputDir };
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
         _cts = new CancellationTokenSource();
         Busy(true);
         try
         {
-            string page = await _builder.BuildPrintAsync(_catalog, _settings.OutputDir, _cts.Token);
+            string page = await _builder.BuildPrintAsync(_catalog, _settings.OutputDir, _cts.Token, colour);
             _status.Text = "Making the PDF -- the whole book takes a little while...";
             await InitWebAsync();
             if( !await NavigateAndWaitAsync(page) ) throw new InvalidOperationException("the print page did not load");

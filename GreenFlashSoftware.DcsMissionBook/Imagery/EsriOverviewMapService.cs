@@ -50,7 +50,7 @@ public sealed class EsriOverviewMapService : IOverviewMapService, IDisposable
             byte[] raw = await _http.GetByteArrayAsync(url, ct).ConfigureAwait(false);
             await File.WriteAllBytesAsync(file, raw, ct).ConfigureAwait(false);
         }
-        return new OverviewMap(file, 2 * radiusKm, placed);
+        return new OverviewMap(file, 2 * radiusKm, placed) { MinX = minX, MaxX = maxX, MinY = minY, MaxY = maxY };
     }
 
     private static string Safe(string s) => string.Concat(s.Where(ch => char.IsLetterOrDigit(ch) || ch is ' ' or '-' or '_')).Trim();
