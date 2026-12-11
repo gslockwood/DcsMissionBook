@@ -42,6 +42,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "DCS Mission Book";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); // 2026-12-09: MissionBook.ico (the exe's icon)
         Width = 1280; Height = 1400;
         _builder = new BookBuilder(new HtmlBookRenderer(), _images, _overview);
         _builder.Log += line => BeginInvoke(new Action(() => _status.Text = line));
@@ -247,13 +248,13 @@ public sealed class MainForm : Form
         _watcher?.Dispose();
         _watcher = null;
         if( string.IsNullOrEmpty(dir) || !Directory.Exists(dir) ) return;
-        _watcher = new FileSystemWatcher(dir, "*.json") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName, SynchronizingObject = this };
+        _watcher = new FileSystemWatcher(dir, "*.json") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName, SynchronizingObject = this, IncludeSubdirectories = true }; // 2026-12-11: Saves\...
         FileSystemEventHandler changed = (_, e) =>
         {
             if( e.Name is null ) return;
             bool catalog = e.Name.Equals(Path.GetFileName(_settings.CatalogPath), StringComparison.OrdinalIgnoreCase);
             if( catalog ) _catalogChanged = true; // DCS exported a new catalog (session start)
-            if( catalog || e.Name.Equals("Threats.json", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("Persistence_", StringComparison.OrdinalIgnoreCase) )
+            if( catalog || e.Name.Equals("Threats.json", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("Persistence_", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("Saves", StringComparison.OrdinalIgnoreCase) )
             { _settle.Stop(); _settle.Start(); } // one reload / rebuild after the writes settle
         };
         _watcher.Changed += changed;
@@ -265,9 +266,27 @@ public sealed class MainForm : Form
     private async Task RefreshAsync()
     {
         if( _cts != null ) { _settle.Start(); return; } // a book build is running: refresh after it
+        await UpdateKneeboardAsync(); // 2026-12-09: whatever the app shows, the kneeboard follows the mission being flown
         if( _settings.FollowDcs && _view != View.Book && ActiveMissionChanged() ) { await BuildIntelAsync(quiet: true); return; }
         if( _view == View.Battlefield ) await BuildBattlefieldAsync(quiet: true);
         else if( _view == View.Intel ) await BuildIntelAsync(quiet: true);
+    }
+
+    /// <summary>2026-12-09: the OpenKneeboard "DT: Intel" / "DT: Target Images" pictures for the mission DCS is flying
+    /// (Threats.json Active; the game's site). Nothing when no mission is active or no kneeboard folder is set.</summary>
+    private async Task UpdateKneeboardAsync()
+    {
+        if( _catalog is null || string.IsNullOrWhiteSpace(_settings.KneeboardDir) ) return;
+        try
+        {
+            var (save, threats) = LoadCampaign();
+            string? active = threats?.Active?.Mission;
+            var m = active is null ? null : _catalog.Missions.FirstOrDefault(x => x.Name == active);
+            if( m is null ) return;
+            var intel = GreenFlashSoftware.DcsMissionBook.Battlefield.BattlefieldBuilder.BuildIntel(_catalog, save, threats, m, _settings.PlayerSide, -1);
+            await _builder.BuildKneeboardAsync(m, intel, _settings.OutputDir, _settings.KneeboardDir);
+        }
+        catch( Exception ex ) { _status.Text = "Kneeboard not updated: " + ex.Message; } // (a file caught mid-write: the next change retries)
     }
 
     /// <summary>2026-12-08: Threats.json names a mission being flown that differs from the last look.</summary>
@@ -288,7 +307,11 @@ public sealed class MainForm : Form
     {
         string dir = Path.GetDirectoryName(_settings.CatalogPath) ?? ".";
         string campaign = string.Concat(_catalog!.Campaign.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
-        var save = CampaignSave.Load(Path.Combine(dir, $"Persistence_{_catalog.Map}_{campaign}.json"));
+        // 2026-12-11: play modes -- the catalog names the save (Saves\<map>\<campaign>\<Mode>.json); Practice has none
+        string savePath = !string.IsNullOrEmpty(_catalog.SaveFile)
+            ? Path.Combine(dir, _catalog.SaveFile.Replace('/', Path.DirectorySeparatorChar))
+            : Path.Combine(dir, $"Persistence_{_catalog.Map}_{campaign}.json");
+        var save = _catalog.Mode == "Practice" || !File.Exists(savePath) ? new CampaignSave() : CampaignSave.Load(savePath);
         string threatsPath = Path.Combine(dir, "Threats.json");
         ThreatSnapshot? threats = File.Exists(threatsPath) ? ThreatSnapshot.Load(threatsPath) : null;
         if( threats is null ) _status.Text = "No Threats.json yet (DCS writes it while a session runs) -- progress only.";

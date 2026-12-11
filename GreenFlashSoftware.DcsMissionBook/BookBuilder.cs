@@ -286,6 +286,36 @@ public sealed class BookBuilder
         return file;
     }
 
+    private readonly Kneeboard.KneeboardWriter _kneeboard = new();
+    private string _kneeboardKey = "";
+
+    /// <summary>
+    /// 2026-12-09: the OpenKneeboard "DT:" pictures for the mission being flown: Intel\Intel.png every time (live status),
+    /// Images\ only when the mission or site changes (the map and satellite pictures do not change in flight).
+    /// </summary>
+    public async Task BuildKneeboardAsync(MissionEntry m, IntelState intel, string outputDir, string kneeboardDir, CancellationToken ct = default)
+    {
+        _kneeboard.WriteIntel(intel, Path.Combine(kneeboardDir, "Intel"));
+        string key = m.Name + "|" + (intel.Site?.Name ?? "");
+        if (key == _kneeboardKey) { Log?.Invoke($"Kneeboard: Intel page updated ({m.Name})"); return; }
+        _done = 0;
+        _total = m.Sites.Count + 1;
+        OverviewMap? ov = null;
+        var maps = await FetchOverviewsAsync(new[] { m }, outputDir, outputDir, ct);
+        if (maps.TryGetValue(m, out var map)) ov = map with { ImagePath = Path.Combine(outputDir, map.ImagePath) };
+        var pictures = new List<(string Name, string Path)>();
+        string cache = Path.Combine(outputDir, "Images");
+        // the site being flown first, then the other candidates (a fixed-target mission: all its targets)
+        foreach (var s in m.Sites.OrderBy(s => intel.Site != null && s.Name == intel.Site.Name ? 0 : 1))
+        {
+            try { pictures.Add((s.Name, await _images.GetImageAsync(s, cache, ct))); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Log?.Invoke($"Kneeboard picture for {s.Name} NOT fetched: {ex.Message}"); }
+        }
+        _kneeboard.WriteImages(m, ov, pictures, Path.Combine(kneeboardDir, "Images"));
+        _kneeboardKey = key;
+        Log?.Invoke($"Kneeboard: Intel page + {pictures.Count + (ov is null ? 0 : 1)} picture(s) written ({m.Name})");
+    }
+
     /// <summary>site -> its marked picture, as a path relative to relTo (the folder of the page that shows it).</summary>
     private async Task<Dictionary<SiteEntry, string>> FetchImagesAsync(IEnumerable<MissionEntry> missions, string outputDir, string relTo, CancellationToken ct)
     {

@@ -15,6 +15,7 @@ public sealed class PreferencesForm : Form
     public PreferencesForm(AppSettings s)
     {
         Text = "Preferences";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); // 2026-12-09
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;

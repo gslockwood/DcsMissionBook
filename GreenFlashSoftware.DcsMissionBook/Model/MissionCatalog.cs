@@ -12,6 +12,10 @@ public sealed class MissionCatalog
     public string Map { get; set; } = "";
     public string Campaign { get; set; } = "";
     public string Exported { get; set; } = "";
+    /// <summary>2026-12-11: "Campaign" | "Missions" | "Practice".</summary>
+    public string Mode { get; set; } = "";
+    /// <summary>2026-12-11: the play mode's save, relative to the Data folder ("" = none: Practice / older catalog).</summary>
+    public string SaveFile { get; set; } = "";
     public List<MissionEntry> Missions { get; set; } = new();
 
     private static readonly JsonSerializerOptions Options = new()
