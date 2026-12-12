@@ -388,7 +388,7 @@ public sealed class MainForm : Form
 
     private const string PdfFooter =
         "<div style='font-size:8px;width:100%;text-align:center;color:#5A6472;font-family:Segoe UI,Arial'>" +
-        "DynamicTheatre Mission Book &bull; page <span class='pageNumber'></span> of <span class='totalPages'></span></div>";
+        "DynamicTheatre Mission Book &bull; printed <span class='date'></span> &bull; page <span class='pageNumber'></span> of <span class='totalPages'></span></div>";
 
     /// <summary>Chromium's Page.printToPDF (DevTools) with generateDocumentOutline: a bookmark per heading. False if this
     /// WebView2 runtime does not take it (the plain print is used then).</summary>

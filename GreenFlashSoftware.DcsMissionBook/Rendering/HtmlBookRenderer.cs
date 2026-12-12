@@ -150,7 +150,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
           .Append("<h1>").Append(E(catalog.Map)).Append("<br>Mission Book</h1>")
           .Append("<div class='sub'>How to get each mission &bull; Intelligence briefings &bull; Target imagery</div>")
           .Append("<div class='stamp'>EXERCISE</div><p class='sub'>").Append(catalog.Missions.Count)
-          .Append(" missions &bull; catalog exported ").Append(E(catalog.Exported)).Append("</p></div><div>");
+          .Append(" missions &bull; catalog exported ").Append(E(catalog.Exported))
+          .Append(" &bull; printed ").Append(E(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))) // 2026-12-11
+          .Append("</p></div><div>");
         if (coverImage != null) sb.Append("<img src='").Append(E(coverImage)).Append("'>");
         sb.Append("</div></section>");
     }
@@ -548,6 +550,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
     /// <summary>2026-12-08: the "AS OF" rows -- how fresh each source is, with a live "(n min ago)".</summary>
     private static void AsOf(StringBuilder sb, string threatsWritten, string gameTime, string saved, string flying, bool inSortie)
     {
+        RowHtml(sb, "Printed", When(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))); // 2026-12-11: when this page was made
         RowHtml(sb, "Threats seen", string.IsNullOrEmpty(threatsWritten) ? "no snapshot yet" : When(threatsWritten));
         Row(sb, "Mission clock", gameTime);
         RowHtml(sb, "Campaign saved", string.IsNullOrEmpty(saved) ? "never" : When(saved));
