@@ -17,6 +17,8 @@ public sealed class MissionCatalog
     /// <summary>2026-12-11: the play mode's save, relative to the Data folder ("" = none: Practice / older catalog).</summary>
     public string SaveFile { get; set; } = "";
     public List<MissionEntry> Missions { get; set; } = new();
+    /// <summary>2026-12-12: slot -> what it carries (its loadout client template, pylon by pylon). Older catalogs: empty.</summary>
+    public Dictionary<string, LoadoutEntry> Loadouts { get; set; } = new();
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -29,8 +31,12 @@ public sealed class MissionCatalog
     public static MissionCatalog Load(string path)
     {
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<MissionCatalog>(json, Options)
-               ?? throw new InvalidDataException($"'{path}' is not a mission catalog");
+        var cat = JsonSerializer.Deserialize<MissionCatalog>(json, Options)
+                  ?? throw new InvalidDataException($"'{path}' is not a mission catalog");
+        // 2026-12-12: each mission's slots joined to their loadouts (null = no loadout for that slot)
+        foreach (var m in cat.Missions)
+            m.SlotLoadouts = m.Slots.Select(s => cat.Loadouts.TryGetValue(s, out var l) ? l : null).ToList();
+        return cat;
     }
 }
 
@@ -43,6 +49,8 @@ public sealed class MissionEntry
     /// <summary>"Site strike", "Agent strike", "Convoy", "SEAD" ... (the Lua decides; free text).</summary>
     public string Type { get; set; } = "";
     public List<string> Slots { get; set; } = new();
+    /// <summary>2026-12-12: Slots[i]'s loadout (set by MissionCatalog.Load; not in the file).</summary>
+    [JsonIgnore] public List<LoadoutEntry?> SlotLoadouts { get; set; } = new();
     public string Briefing { get; set; } = "";
     public string Success { get; set; } = "";
     /// <summary>Hand-written book text from the mission file (optional Book = { Situation, Notes }).</summary>
@@ -52,6 +60,11 @@ public sealed class MissionEntry
     public List<SiteEntry> Sites { get; set; } = new();
     /// <summary>2026-12-08: true = the game picks ONE of the Sites; false = the Sites are fixed targets, all in play.</summary>
     public bool SitePick { get; set; } = true;
+    /// <summary>2026-12-12: "Site" | "Area" | "" -- what the possible places are (BookPlaces / SiteStrike in the Lua).</summary>
+    public string Places { get; set; } = "";
+    /// <summary>2026-12-12: the book's rule -- a satellite picture per site only for a FEW sites. An "Area" mission (a sea
+    /// area, a harbour) or more than maxSiteMaps sites: the map marks every place instead.</summary>
+    public bool PicturePerSite(int maxSiteMaps) => Places != "Area" && Sites.Count <= maxSiteMaps;
     public AgentInfo? Agent { get; set; }
     /// <summary>2026-12-09: what the briefing map draws beyond the sites -- routes, zones, threat rings (null = none).</summary>
     public MissionMap? Map { get; set; }
@@ -79,6 +92,11 @@ public sealed class SiteEntry
     public string Notes { get; set; } = "";
     /// <summary>2026-12-08: a fixed map-object target's id (marked destroyed from the campaign save), else null.</summary>
     public string? Id { get; set; }
+    /// <summary>2026-12-12: the region it belongs to (a city, a coast) -- for the regional maps.</summary>
+    public string Region { get; set; } = "";
+    /// <summary>2026-12-12: "Site" | "Area"; an Area's box (escape box, sea area) corners in Zone.</summary>
+    public string Kind { get; set; } = "";
+    public List<LatLon> Zone { get; set; } = new();
     /// <summary>Airfields within 100 NM of the site, nearest first (side = owner when the catalog was exported).</summary>
     public List<AirfieldEntry> Airfields { get; set; } = new();
 }
@@ -153,4 +171,18 @@ public sealed class AgentInfo
     public double MenuNM { get; set; } = 20;
     public double LeaveAfterMin { get; set; } = 40;
     public string LaserCode { get; set; } = "";
+}
+
+/// <summary>2026-12-12: what one slot carries (the catalog's Loadouts).</summary>
+public sealed class LoadoutEntry
+{
+    public string Aircraft { get; set; } = "";
+    public string Side { get; set; } = "";
+    public List<LoadoutPylon> Pylons { get; set; } = new();
+}
+
+public sealed class LoadoutPylon
+{
+    public int Pylon { get; set; }
+    public string CLSID { get; set; } = "";
 }

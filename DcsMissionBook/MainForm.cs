@@ -38,13 +38,33 @@ public sealed class MainForm : Form
     private ToolStrip? _bar;
     private CancellationTokenSource? _cts;
     private MissionCatalog? _catalog;
+    // 2026-12-12: the "book out of date" banner (amber, under the toolbar) -- with a button that builds the book
+    private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 46, BackColor = Color.FromArgb(0xC7, 0x7C, 0x02), Visible = false, Padding = new Padding(12, 6, 8, 6) };
+    private readonly Label _bannerText = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.White, AutoEllipsis = true,
+        Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
+    private readonly ToolTip _bannerTip = new() { AutoPopDelay = 30000 }; // 2026-12-12: the banner's full list (the line is short)
+    private readonly Button _bannerBuild = new() { Text = "Build / View now", Dock = DockStyle.Right, AutoSize = true, FlatStyle = FlatStyle.Flat,
+        BackColor = Color.White, ForeColor = Color.FromArgb(0x14, 0x23, 0x3A), Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
+    // 2026-12-11: one catalog per map (Data\Catalogs\<Map>.json, the Lua writes it beside the live one) and one book per
+    // map (OutputDir\<Map>\). _live = the live catalog (what DCS loaded last): the kneeboard always follows it.
+    private MissionCatalog? _live;
+    private readonly ToolStripComboBox _map = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = false, Width = 130 };
+    private bool _fillingMaps;
+    private string DataDir => Path.GetDirectoryName(_settings.CatalogPath) ?? ".";
+    private string CatalogsDir => Path.Combine(DataDir, "Catalogs");
+    /// <summary>The shown map's book folder: OutputDir\&lt;Map&gt;.</summary>
+    private string BookDir => BookDirOf(_catalog);
+    private string BookDirOf(MissionCatalog? c) => c is null || c.Map.Length == 0 ? _settings.OutputDir : Path.Combine(_settings.OutputDir, c.Map);
 
     public MainForm()
     {
-        Text = "DCS Mission Book";
+        Text = "DCS Mission Book - " + (typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?"); // 2026-12-11: the csproj <Version>
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); // 2026-12-09: MissionBook.ico (the exe's icon)
         Width = 1280; Height = 1400;
         _builder = new BookBuilder(new HtmlBookRenderer(), _images, _overview);
+        _builder.MaxSiteMaps = HtmlBookRenderer.MaxSiteMaps = Math.Max(1, _settings.MaxSiteMaps); // 2026-12-12
+        HtmlBookRenderer.Weapons = WeaponsDb.TryLoad(string.IsNullOrWhiteSpace(_settings.WeaponsPath)
+            ? WeaponsDb.DefaultPath() : _settings.WeaponsPath); // 2026-12-12: the slots' weapons (null = names only)
         _builder.Log += line => BeginInvoke(new Action(() => _status.Text = line));
         _builder.Progress += (done, total) => BeginInvoke(new Action(() =>
         {
@@ -54,33 +74,32 @@ public sealed class MainForm : Form
 
         // 2026-12-08: the toolbar, most used first -- the campaign (Battlefield) | one mission (pick it, its site, its Intel
         // Update, its chapter) | the whole book. "Mission Book" updates the changed chapters, then opens the contents.
-        var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(6, 4, 6, 4), ImageScalingSize = new Size(16, 16) };
+        var bar = new ClickThroughToolStrip { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(6, 4, 6, 4), ImageScalingSize = new Size(16, 16) };
         _bar = bar;
         var field = new ToolStripButton("Battlefield") { ToolTipText = "Every mission: progress, what covers it, what to do first" };
         var intel = new ToolStripButton("Intel Update") { ToolTipText = "The picked mission today: its site, targets left, threats, airfields" };
         var one = new ToolStripButton("Chapter") { ToolTipText = "The picked mission's Mission Book chapter (rewritten from the catalog)" };
-        var book = new ToolStripButton("Build Mission Book") { ToolTipText = "Builds the book -- rewrites only the chapters that changed -- then opens the contents" };
+        // 2026-12-11: no "Build Mission Book" toolbar button -- the Book menu has it (the button looked like a second, different build)
         bar.Items.AddRange(new ToolStripItem[]
         {
+            new ToolStripLabel("Map:"), _map, new ToolStripSeparator(), // 2026-12-11: one book per map
             field,
             new ToolStripSeparator(),
             new ToolStripLabel("Mission:"), _missions, new ToolStripLabel("Site:"), _sites, intel, one,
-            new ToolStripSeparator(),
-            book,
         });
         // 2026-12-08: the menu -- File (catalog, output folder, exit), Tools (Preferences), Help (About)
         var menu = new MenuStrip();
         var fileMenu = new ToolStripMenuItem("&File");
         fileMenu.DropDownItems.Add("&Load catalog...", null, (_, _) => PickCatalog());
-        fileMenu.DropDownItems.Add("&Output folder...", null, (_, _) => PickOutput());
-        fileMenu.DropDownItems.Add("Open output folder in &Explorer", null, (_, _) => OpenFolder(_settings.OutputDir));
+        fileMenu.DropDownItems.Add("&Books folder (one subfolder per map)...", null, (_, _) => PickOutput());
+        fileMenu.DropDownItems.Add("Open this map's book folder in &Explorer", null, (_, _) => OpenFolder(BookDir));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add("E&xit", null, (_, _) => Close());
         var toolsMenu = new ToolStripMenuItem("&Tools");
         toolsMenu.DropDownItems.Add("&Preferences...", null, async (_, _) => await ShowPreferencesAsync());
         // 2026-12-08: Book -- update / open it, and the two ways to share it (one PDF; a .zip of the HTML book)
         var bookMenu = new ToolStripMenuItem("&Book");
-        bookMenu.DropDownItems.Add("&Build Mission Book", null, async (_, _) => await BuildAsync(null));
+        bookMenu.DropDownItems.Add("&Build / View Mission Book", null, async (_, _) => await BuildAsync(null)); // 2026-12-12: it builds what changed, then shows it
         bookMenu.DropDownItems.Add(new ToolStripSeparator());
         bookMenu.DropDownItems.Add("Export whole book as &PDF (plain)...", null, async (_, _) => await ExportPdfAsync(colour: false));
         bookMenu.DropDownItems.Add("Export whole book as PDF (&colour, like the book)...", null, async (_, _) => await ExportPdfAsync(colour: true));
@@ -94,20 +113,23 @@ public sealed class MainForm : Form
         strip.Items.Add(_progress);
         strip.Items.Add(_cancel);
         _cancel.Click += (_, _) => _cts?.Cancel();
-        Controls.Add(_web); Controls.Add(bar); Controls.Add(strip); Controls.Add(menu); // (added last = docked topmost)
+        _banner.Controls.Add(_bannerText);
+        _banner.Controls.Add(_bannerBuild);
+        _bannerBuild.Click += async (_, _) => await BuildAsync(null);
+        Controls.Add(_web); Controls.Add(_banner); Controls.Add(bar); Controls.Add(strip); Controls.Add(menu); // (added last = docked topmost)
 
-        book.Click += async (_, _) => await BuildAsync(null);
         one.Click += async (_, _) => await BuildAsync(_missions.SelectedItem as string);
         intel.Click += async (_, _) => await BuildIntelAsync();
         field.Click += async (_, _) => await BuildBattlefieldAsync();
         _missions.SelectedIndexChanged += (_, _) => FillSites();
+        _map.SelectedIndexChanged += (_, _) => { if( !_fillingMaps && _map.SelectedItem is string mp ) ShowMap(mp); };
         _settle.Tick += async (_, _) =>
         {
             _settle.Stop();
-            if( _catalogChanged && _cts is null ) { _catalogChanged = false; LoadCatalog(_settings.CatalogPath, quiet: true); }
+            if( _catalogChanged && _cts is null ) { _catalogChanged = false; LiveCatalogChanged(); }
             await RefreshAsync();
         };
-        Shown += (_, _) => LoadCatalog(_settings.CatalogPath, quiet: true);
+        Shown += (_, _) => StartUp();
         FormClosed += (_, _) => { _watcher?.Dispose(); _settle.Dispose(); _images.Dispose(); _overview.Dispose(); };
     }
 
@@ -115,6 +137,12 @@ public sealed class MainForm : Form
     {
         using var dlg = new OpenFileDialog { Filter = "Mission catalog (*.json)|*.json", FileName = _settings.CatalogPath };
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
+        // 2026-12-11: a map catalog (Data\Catalogs\<Map>.json) is shown, not made the live one
+        if( string.Equals(Path.GetDirectoryName(dlg.FileName), CatalogsDir, StringComparison.OrdinalIgnoreCase) )
+        {
+            ShowMap(Path.GetFileNameWithoutExtension(dlg.FileName));
+            return;
+        }
         _settings.CatalogPath = dlg.FileName;
         _settings.Save();
         LoadCatalog(dlg.FileName, quiet: false);
@@ -153,13 +181,28 @@ public sealed class MainForm : Form
         try
         {
             string? keep = _missions.SelectedItem as string; // 2026-12-08: a reload keeps the mission picked
+            string? oldMap = _catalog?.Map;
             _catalog = MissionCatalog.Load(path);
+            // 2026-12-11: a catalog for ANOTHER map: the page shown belongs to the old map -- replaced by a note
+            if( oldMap != null && !string.Equals(oldMap, _catalog.Map, StringComparison.OrdinalIgnoreCase) && _view != View.None )
+            {
+                try
+                {
+                    _web.NavigateToString($"<html><body style='font-family:Segoe UI;margin:40px;color:#14233A'><h2>{_catalog.Map} " +
+                        $"({_catalog.Missions.Count} missions)</h2><p>The page shown before was for {oldMap}.</p><p><b>Book &rarr; Build / View " +
+                        $"Mission Book</b> builds or updates the {_catalog.Map} book (in its own folder: {BookDir}).</p></body></html>");
+                }
+                catch( InvalidOperationException ) { /* browser not ready: the status bar says it */ }
+                _view = View.None;
+            }
             _missions.Items.Clear();
             foreach( var m in _catalog.Missions ) _missions.Items.Add(m.Name);
             if( keep != null && _missions.Items.Contains(keep) ) _missions.SelectedItem = keep;
             else if( _missions.Items.Count > 0 ) _missions.SelectedIndex = 0;
             _status.Text = $"Catalog: {_catalog.Missions.Count} missions ({_catalog.Map}, exported {_catalog.Exported})";
-            Watch(Path.GetDirectoryName(path));
+            FillMaps();
+            Watch(DataDir); // 2026-12-11: always the Lua's Data folder (a map catalog is in Data\Catalogs)
+            UpdateBanner();
         }
         catch( Exception ex )
         {
@@ -169,15 +212,129 @@ public sealed class MainForm : Form
         }
     }
 
+    // ------------------------------------------------------------------------------------------- 2026-12-11: one book per map
+
+    private string MapCatalogPath(string map) => Path.Combine(CatalogsDir, map + ".json");
+
+    /// <summary>At start: the live catalog, then the map shown last time (Map setting), else the live one.</summary>
+    private void StartUp()
+    {
+        LoadLive();
+        string? path = _settings.Map.Length > 0 ? MapCatalogPath(_settings.Map) : null;
+        if( _live != null && string.Equals(_live.Map, _settings.Map, StringComparison.OrdinalIgnoreCase) ) path = _settings.CatalogPath;
+        LoadCatalog(path != null && File.Exists(path) ? path : _settings.CatalogPath, quiet: true);
+    }
+
+    /// <summary>The live catalog (what DCS loaded last). Its map's copy in Data\Catalogs is made here when missing (a
+    /// catalog written before the Lua kept copies).</summary>
+    private void LoadLive()
+    {
+        try
+        {
+            _live = File.Exists(_settings.CatalogPath) ? MissionCatalog.Load(_settings.CatalogPath) : null;
+            if( _live is { Map.Length: > 0 } && !File.Exists(MapCatalogPath(_live.Map)) )
+            {
+                Directory.CreateDirectory(CatalogsDir);
+                File.Copy(_settings.CatalogPath, MapCatalogPath(_live.Map));
+            }
+        }
+        catch( Exception ex )
+        {
+            _live = null; // (caught mid-write: the next change loads it)
+            _status.Text = "Live catalog not read: " + ex.Message;
+        }
+    }
+
+    /// <summary>DCS wrote a new live catalog (a mission loaded): Follow DCS shows its map; otherwise the map shown
+    /// stays (reloaded only if it IS that map) and the Map list is refreshed.</summary>
+    private void LiveCatalogChanged()
+    {
+        LoadLive();
+        if( _live is null ) return;
+        if( _settings.FollowDcs || _catalog is null || string.Equals(_catalog.Map, _live.Map, StringComparison.OrdinalIgnoreCase) )
+            LoadCatalog(_settings.CatalogPath, quiet: true);
+        else
+            FillMaps();
+    }
+
+    /// <summary>The Map list: every Data\Catalogs\&lt;Map&gt;.json and the live map; the map shown is selected.</summary>
+    private void FillMaps()
+    {
+        var maps = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        if( Directory.Exists(CatalogsDir) )
+            foreach( string f in Directory.GetFiles(CatalogsDir, "*.json") ) maps.Add(Path.GetFileNameWithoutExtension(f));
+        if( _live is { Map.Length: > 0 } ) maps.Add(_live.Map);
+        if( _catalog is { Map.Length: > 0 } ) maps.Add(_catalog.Map);
+        _fillingMaps = true;
+        _map.Items.Clear();
+        foreach( string m in maps ) _map.Items.Add(m);
+        if( _catalog != null ) _map.SelectedItem = maps.FirstOrDefault(m => string.Equals(m, _catalog.Map, StringComparison.OrdinalIgnoreCase));
+        _fillingMaps = false;
+    }
+
+    /// <summary>A map picked in the list: its catalog (the live one if DCS loaded that map last -- the newest), remembered.</summary>
+    private void ShowMap(string map)
+    {
+        if( _cts != null ) { _status.Text = "Busy -- wait for the current job to finish, or Cancel it."; FillMaps(); return; }
+        string path = _live != null && string.Equals(_live.Map, map, StringComparison.OrdinalIgnoreCase) ? _settings.CatalogPath : MapCatalogPath(map);
+        _settings.Map = map;
+        _settings.Save();
+        LoadCatalog(path, quiet: false);
+    }
+
+    /// <summary>2026-12-11: a ToolStrip that acts on the FIRST click even when the window is not active. WinForms' own
+    /// only activates the window then, so a toolbar button seemed to do nothing right after leaving DCS.</summary>
+    private sealed class ClickThroughToolStrip : ToolStrip
+    {
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if( m.Msg == 0x21 && m.Result == (IntPtr)2 ) m.Result = (IntPtr)1; // WM_MOUSEACTIVATE: ACTIVATEANDEAT -> ACTIVATE
+        }
+    }
+
+    /// <summary>2026-12-12: the amber banner -- no book yet, a book from an older Mission Book, or a book OUT OF DATE
+    /// against the catalog (missions new / changed / gone since it was built). The Original Issue PDFs are never
+    /// rebuilt by themselves: the banner says when the newest one is older than the changes.</summary>
+    private void UpdateBanner()
+    {
+        string? text = null, tip = null;
+        if( _catalog != null )
+        {
+            var st = BookBuilder.StatusOf(_catalog, BookDir);
+            if( !st.Built ) text = $"No {_catalog.Map} book yet -- Build / View makes it.";
+            else if( st.Unknown ) text = $"The {_catalog.Map} book was built by an older Mission Book: it cannot tell what changed since. Build / View it once.";
+            else if( st.Stale )
+            {
+                var parts = new List<string>();
+                if( st.New.Count > 0 ) parts.Add($"{st.New.Count} new");
+                if( st.Changed.Count > 0 ) parts.Add($"{st.Changed.Count} changed");
+                if( st.Removed.Count > 0 ) parts.Add($"{st.Removed.Count} removed");
+                // 2026-12-12: a SHORT line (it was cut off with many changes); the full list is the banner's tooltip
+                text = $"{_catalog.Map} BOOK OUT OF DATE: {string.Join(", ", parts)} mission(s) since it was built {st.BuiltAt} -- hover for the list.";
+                tip = string.Join("\n", st.New.Select(n => "new: " + n).Concat(st.Changed.Select(n => "changed: " + n))
+                    .Concat(st.Removed.Select(n => "removed: " + n)));
+                var original = Directory.Exists(BookDir)
+                    ? Directory.GetFiles(BookDir, "*Original Issue*.pdf").Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTime).FirstOrDefault()
+                    : null;
+                if( original != null ) tip += $"\n\nThe Original Issue ({original.LastWriteTime:yyyy-MM-dd}) predates these changes -- issue a new one if they matter.";
+            }
+        }
+        _banner.Visible = text != null;
+        if( text != null ) _bannerText.Text = text;
+        _bannerTip.SetToolTip(_bannerText, tip ?? text ?? "");
+    }
+
     private async Task BuildAsync(string? missionName)
     {
         if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
+        if( _cts != null ) { _status.Text = "Busy -- wait for the current job to finish, or Cancel it."; return; }
         var only = missionName is null ? null : _catalog.Missions.FirstOrDefault(m => m.Name == missionName);
         _cts = new CancellationTokenSource();
         Busy(true);
         try
         {
-            string file = await _builder.BuildBookAsync(_catalog, _settings.OutputDir, only, _cts.Token);
+            string file = await _builder.BuildBookAsync(_catalog, BookDir, only, _cts.Token);
             await ShowAsync(file);
             _view = View.Book;
         }
@@ -188,6 +345,7 @@ public sealed class MainForm : Form
             Busy(false);
             _cts?.Dispose();
             _cts = null;
+            UpdateBanner(); // 2026-12-12
         }
     }
 
@@ -218,7 +376,7 @@ public sealed class MainForm : Form
             if( m is null ) { _status.Text = "Pick a mission in the list first."; return; }
             int siteIndex = _sites.SelectedIndex - 1; // 0 = "Game's pick"
             var intel = GreenFlashSoftware.DcsMissionBook.Battlefield.BattlefieldBuilder.BuildIntel(_catalog, save, threats, m, _settings.PlayerSide, siteIndex);
-            string file = await _builder.BuildIntelAsync(intel, _settings.OutputDir);
+            string file = await _builder.BuildIntelAsync(intel, BookDir);
             await ShowAsync(file);
             _view = View.Intel;
         }
@@ -276,15 +434,17 @@ public sealed class MainForm : Form
     /// (Threats.json Active; the game's site). Nothing when no mission is active or no kneeboard folder is set.</summary>
     private async Task UpdateKneeboardAsync()
     {
-        if( _catalog is null || string.IsNullOrWhiteSpace(_settings.KneeboardDir) ) return;
+        // 2026-12-11: always the LIVE catalog (the map DCS is flying), whichever map's book is shown
+        var cat = _live ?? _catalog;
+        if( cat is null || string.IsNullOrWhiteSpace(_settings.KneeboardDir) ) return;
         try
         {
-            var (save, threats) = LoadCampaign();
+            var (save, threats) = LoadCampaign(cat);
             string? active = threats?.Active?.Mission;
-            var m = active is null ? null : _catalog.Missions.FirstOrDefault(x => x.Name == active);
+            var m = active is null ? null : cat.Missions.FirstOrDefault(x => x.Name == active);
             if( m is null ) return;
-            var intel = GreenFlashSoftware.DcsMissionBook.Battlefield.BattlefieldBuilder.BuildIntel(_catalog, save, threats, m, _settings.PlayerSide, -1);
-            await _builder.BuildKneeboardAsync(m, intel, _settings.OutputDir, _settings.KneeboardDir);
+            var intel = GreenFlashSoftware.DcsMissionBook.Battlefield.BattlefieldBuilder.BuildIntel(cat, save, threats, m, _settings.PlayerSide, -1);
+            await _builder.BuildKneeboardAsync(m, intel, BookDirOf(cat), _settings.KneeboardDir);
         }
         catch( Exception ex ) { _status.Text = "Kneeboard not updated: " + ex.Message; } // (a file caught mid-write: the next change retries)
     }
@@ -303,18 +463,27 @@ public sealed class MainForm : Form
 
     /// <summary>The campaign save (Persistence_&lt;map&gt;_&lt;campaign&gt;.json) and Threats.json, found next to the catalog
     /// (all three in the Lua's Data folder). Threats null: none written yet (the next campaign save writes it).</summary>
-    private (CampaignSave save, ThreatSnapshot? threats) LoadCampaign()
+    private (CampaignSave save, ThreatSnapshot? threats) LoadCampaign() => LoadCampaign(_catalog!);
+
+    /// <summary>2026-12-11: for a given catalog. Threats.json is DCS's live snapshot: used only when it is for this
+    /// catalog's map (another map's threats and active mission would be wrong here).</summary>
+    private (CampaignSave save, ThreatSnapshot? threats) LoadCampaign(MissionCatalog cat)
     {
-        string dir = Path.GetDirectoryName(_settings.CatalogPath) ?? ".";
-        string campaign = string.Concat(_catalog!.Campaign.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
+        string dir = DataDir;
+        string campaign = string.Concat(cat.Campaign.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
         // 2026-12-11: play modes -- the catalog names the save (Saves\<map>\<campaign>\<Mode>.json); Practice has none
-        string savePath = !string.IsNullOrEmpty(_catalog.SaveFile)
-            ? Path.Combine(dir, _catalog.SaveFile.Replace('/', Path.DirectorySeparatorChar))
-            : Path.Combine(dir, $"Persistence_{_catalog.Map}_{campaign}.json");
-        var save = _catalog.Mode == "Practice" || !File.Exists(savePath) ? new CampaignSave() : CampaignSave.Load(savePath);
+        string savePath = !string.IsNullOrEmpty(cat.SaveFile)
+            ? Path.Combine(dir, cat.SaveFile.Replace('/', Path.DirectorySeparatorChar))
+            : Path.Combine(dir, $"Persistence_{cat.Map}_{campaign}.json");
+        var save = cat.Mode == "Practice" || !File.Exists(savePath) ? new CampaignSave() : CampaignSave.Load(savePath);
         string threatsPath = Path.Combine(dir, "Threats.json");
         ThreatSnapshot? threats = File.Exists(threatsPath) ? ThreatSnapshot.Load(threatsPath) : null;
-        if( threats is null ) _status.Text = "No Threats.json yet (DCS writes it while a session runs) -- progress only.";
+        if( threats != null && threats.Map.Length > 0 && !string.Equals(threats.Map, cat.Map, StringComparison.OrdinalIgnoreCase) )
+        {
+            _status.Text = $"Threats.json is for {threats.Map} (DCS's last session), not {cat.Map} -- progress only.";
+            threats = null;
+        }
+        else if( threats is null ) _status.Text = "No Threats.json yet (DCS writes it while a session runs) -- progress only.";
         return (save, threats);
     }
 
@@ -326,7 +495,7 @@ public sealed class MainForm : Form
         try
         {
             var (save, threats) = LoadCampaign();
-            string file = await _builder.BuildBattlefieldAsync(_catalog, save, threats, _settings.OutputDir, _settings.PlayerSide);
+            string file = await _builder.BuildBattlefieldAsync(_catalog, save, threats, BookDir, _settings.PlayerSide);
             await ShowAsync(file);
             _view = View.Battlefield;
         }
@@ -345,13 +514,13 @@ public sealed class MainForm : Form
     private async Task ExportPdfAsync(bool colour)
     {
         if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
-        using var dlg = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", FileName = BookBuilder.MasterName + (colour ? " (colour)" : "") + ".pdf", InitialDirectory = _settings.OutputDir };
+        using var dlg = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", FileName = BookBuilder.MasterName + " " + _catalog.Map + (colour ? " (colour)" : "") + ".pdf", InitialDirectory = BookDir };
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
         _cts = new CancellationTokenSource();
         Busy(true);
         try
         {
-            string page = await _builder.BuildPrintAsync(_catalog, _settings.OutputDir, _cts.Token, colour);
+            string page = await _builder.BuildPrintAsync(_catalog, BookDir, _cts.Token, colour);
             _status.Text = "Making the PDF -- the whole book takes a little while...";
             await InitWebAsync();
             if( !await NavigateAndWaitAsync(page) ) throw new InvalidOperationException("the print page did not load");
@@ -429,11 +598,12 @@ public sealed class MainForm : Form
     /// <summary>2026-12-08: Book > Export book as .zip -- the HTML book (master, chapters, pictures) in one file to share.</summary>
     private async Task ExportZipAsync()
     {
-        using var dlg = new SaveFileDialog { Filter = "Zip (*.zip)|*.zip", FileName = BookBuilder.MasterName + ".zip", InitialDirectory = _settings.OutputDir };
+        if( _catalog is null ) { _status.Text = "Load a catalog first."; return; } // 2026-12-12
+        using var dlg = new SaveFileDialog { Filter = "Zip (*.zip)|*.zip", FileName = BookBuilder.MasterName + " " + _catalog.Map + ".zip", InitialDirectory = BookDir };
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
         _cts = new CancellationTokenSource();
         Busy(true);
-        try { await _builder.ExportZipAsync(_settings.OutputDir, dlg.FileName, _cts.Token); }
+        try { await _builder.ExportZipAsync(BookDir, dlg.FileName, _cts.Token); }
         catch( OperationCanceledException ) { _status.Text = "Zip cancelled."; }
         catch( Exception ex ) { MessageBox.Show(this, ex.Message, "Zip not made", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         finally

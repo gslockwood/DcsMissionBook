@@ -43,6 +43,7 @@ public sealed class AboutForm : Form
                 "Library   GreenFlashSoftware.DcsMissionBook " + VersionOf(typeof(EsriSatelliteImageService).Assembly),
                 "Runtime   " + RuntimeInformation.FrameworkDescription,
                 "",
+                "Root      " + GreenFlashSoftware.DcsMissionBook.GslRoot.Find() + "   (" + GreenFlashSoftware.DcsMissionBook.GslRoot.RootFile + ")", // 2026-12-12
                 "Settings  " + AppSettings.FilePath,
                 "Catalog   " + s.CatalogPath,
                 "Output    " + s.OutputDir,

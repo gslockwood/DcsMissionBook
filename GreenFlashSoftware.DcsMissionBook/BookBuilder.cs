@@ -40,6 +40,12 @@ public sealed class BookBuilder
 
     public const string MasterName = "Mission Book";
 
+    /// <summary>2026-12-12: at most this many sites get a satellite picture each; more (or an "Area" mission): one map
+    /// with every place marked (AppSettings.MaxSiteMaps).</summary>
+    public int MaxSiteMaps { get; set; } = 10;
+
+    private IEnumerable<SiteEntry> PictureSites(MissionEntry m) => m.PicturePerSite(MaxSiteMaps) ? m.Sites : Enumerable.Empty<SiteEntry>();
+
     /// <summary>2026-12-09: writes book.css / book.js into the output folder (every page links them). Cheap; done by
     /// every build, so a look change reaches every page without rewriting any.</summary>
     private void WriteAssets(string outputDir)
@@ -59,7 +65,7 @@ public sealed class BookBuilder
         Directory.CreateDirectory(chapDir);
         var missions = only is null ? catalog.Missions : new List<MissionEntry> { only };
         _done = 0;
-        _total = missions.Sum(m => m.Sites.Count) + (_overview is null ? 0 : missions.Count(m => m.Sites.Count > 0)) + 1;
+        _total = missions.Sum(m => PictureSites(m).Count()) + (_overview is null ? 0 : missions.Count(m => m.Sites.Count > 0)) + 1;
         Progress?.Invoke(0, _total);
         var images = await FetchImagesAsync(missions, outputDir, chapDir, ct);
         var overviews = await FetchOverviewsAsync(missions, outputDir, chapDir, ct);
@@ -116,6 +122,9 @@ public sealed class BookBuilder
         }).ToList();
         string master = Path.Combine(outputDir, MasterName + _renderer.Extension);
         await File.WriteAllTextAsync(master, _renderer.RenderMaster(catalog, refs, manifest.Cover), ct);
+        // 2026-12-12: what the book was built from (per mission) -- for the "book out of date" banner
+        if (only == null) { manifest.Source.Clear(); manifest.BuiltAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"); }
+        foreach (var m in only == null ? all : new List<MissionEntry> { only }) manifest.Source[m.Name] = SourceHash(m);
         manifest.Save(manifestPath);
         Step();
         Log?.Invoke(only is null
@@ -136,7 +145,7 @@ public sealed class BookBuilder
     {
         WriteAssets(outputDir);
         var missions = catalog.Missions;
-        int pictures = missions.Sum(m => m.Sites.Count) + (_overview is null ? 0 : missions.Count(m => m.Sites.Count > 0));
+        int pictures = missions.Sum(m => PictureSites(m).Count()) + (_overview is null ? 0 : missions.Count(m => m.Sites.Count > 0));
         _done = 0;
         _total = 2 * pictures + 1; // fetch (cached) + print copy, each picture; then the page
         Progress?.Invoke(0, _total);
@@ -306,7 +315,9 @@ public sealed class BookBuilder
         var pictures = new List<(string Name, string Path)>();
         string cache = Path.Combine(outputDir, "Images");
         // the site being flown first, then the other candidates (a fixed-target mission: all its targets)
-        foreach (var s in m.Sites.OrderBy(s => intel.Site != null && s.Name == intel.Site.Name ? 0 : 1))
+        // 2026-12-12: few sites: all of them, the one being flown first; many / an Area mission: only the one being flown
+        var kneeSites = m.PicturePerSite(MaxSiteMaps) ? m.Sites : m.Sites.Where(s => intel.Site != null && s.Name == intel.Site.Name).ToList();
+        foreach (var s in kneeSites.OrderBy(s => intel.Site != null && s.Name == intel.Site.Name ? 0 : 1))
         {
             try { pictures.Add((s.Name, await _images.GetImageAsync(s, cache, ct))); }
             catch (Exception ex) when (ex is not OperationCanceledException) { Log?.Invoke($"Kneeboard picture for {s.Name} NOT fetched: {ex.Message}"); }
@@ -322,7 +333,7 @@ public sealed class BookBuilder
         var result = new Dictionary<SiteEntry, string>(ReferenceEqualityComparer.Instance);
         string cache = Path.Combine(outputDir, "Images");
         foreach (var m in missions)
-            foreach (var s in m.Sites)
+            foreach (var s in PictureSites(m)) // 2026-12-12: none for an Area mission or more than MaxSiteMaps sites
             {
                 try
                 {
@@ -346,6 +357,16 @@ public sealed class BookBuilder
         {
             // 2026-12-09: the extent covers the sites AND the map's features (routes, zones, rings); airfields add
             // context up to ~120 km out, not further (a 200 km route is not shrunk to fit every airfield)
+            // 2026-12-12: an "Area" mission: every possible area's box on the map ("possible" areas)
+            if (m.Places == "Area")
+            {
+                m.Map ??= new MissionMap();
+                foreach (var s in m.Sites.Where(s => s.Zone.Count >= 3 && !m.Map.Areas.Any(a => a.Kind == "possible" && a.Name == s.Name)))
+                    m.Map.Areas.Add(new MapLine { Kind = "possible", Name = s.Name, Pts = s.Zone });
+            }
+            // 2026-12-12: MANY sites (more than MaxSiteMaps, e.g. a city's tower blocks): a close REGIONAL map of the sites
+            // alone -- no airfields pulling it out to 100+ km
+            bool many = m.Places != "Area" && !m.PicturePerSite(MaxSiteMaps);
             var feats = m.Sites.Select(s => (s.Lat, s.Lon)).Concat(m.Map?.AllPoints() ?? Enumerable.Empty<(double Lat, double Lon)>()).ToList();
             if (feats.Count == 0) continue;
             double lat = (feats.Min(f => f.Lat) + feats.Max(f => f.Lat)) / 2, lon = (feats.Min(f => f.Lon) + feats.Max(f => f.Lon)) / 2;
@@ -354,7 +375,7 @@ public sealed class BookBuilder
             foreach (var r in m.Map?.Rings ?? new List<MapRing>())
                 featKm = Math.Max(featKm, Distance(lat, lon, r.Lat, r.Lon) + Math.Min(r.RadiusNM * 1.852, 60));
             double fieldKm = fields.Count == 0 ? 0 : Math.Min(fields.Max(a => Distance(lat, lon, a.Lat, a.Lon)), 120);
-            double radiusKm = Math.Clamp(Math.Max(featKm, fieldKm) + 15, 40, 250);
+            double radiusKm = many ? Math.Clamp(featKm + 1.5, 3, 60) : Math.Clamp(Math.Max(featKm, fieldKm) + 15, 40, 250);
             var markers = new List<MapMarker>();
             foreach (var p in m.Map?.Points ?? new List<MapPoint>())
                 markers.Add(new MapMarker(p.Lat, p.Lon, p.Name, p.Kind switch
@@ -363,7 +384,7 @@ public sealed class BookBuilder
                 }));
             foreach (var s in m.Sites.GroupBy(s => s.Name).Select(g => g.First()))
                 markers.Add(new MapMarker(s.Lat, s.Lon, s.Name, MarkerKind.Target));
-            foreach (var a in fields)
+            foreach (var a in many ? new List<AirfieldEntry>() : fields)
                 markers.Add(new MapMarker(a.Lat, a.Lon, a.Name,
                     a.Side == "red" ? MarkerKind.Red : a.Side == "blue" ? MarkerKind.Blue : MarkerKind.Neutral));
             try
@@ -390,9 +411,50 @@ public sealed class BookBuilder
     private static string Safe(string s) => string.Concat(s.Where(ch => char.IsLetterOrDigit(ch) || ch is ' ' or '-' or '_')).Trim();
 
     /// <summary>2026-12-08: book.json -- what each chapter file was built from (its fingerprint) and when.</summary>
+    /// <summary>
+    /// 2026-12-12: a mission's fingerprint for the "book out of date" check -- only what the book is ABOUT (name, type,
+    /// texts, slots, places), not the threats and airfield owners the catalog records afresh every session.
+    /// </summary>
+    public static string SourceHash(MissionEntry m)
+    {
+        var key = new
+        {
+            m.Name, m.Type, m.Difficulty, m.Briefing, m.Success, m.Slots, m.Places, m.SitePick,
+            Loadouts = m.SlotLoadouts.Select(l => l == null ? "" : string.Join(",", l.Pylons.Select(p => p.CLSID))), // 2026-12-12
+            // 2026-12-12: and what the book SHOWS for them (Weapons.json) -- a new / changed Weapons.json makes the book stale
+            Weapons = m.SlotLoadouts.Select(l => l == null || Rendering.HtmlBookRenderer.Weapons == null ? "" : Rendering.HtmlBookRenderer.Weapons.Summary(l)),
+            Sites = m.Sites.Select(s => new { s.Name, Lat = Math.Round(s.Lat, 4), Lon = Math.Round(s.Lon, 4), s.Region, s.Kind }),
+        };
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(key))))[..16];
+    }
+
+    /// <summary>2026-12-12: the book in bookDir against the catalog. Unknown: built by a Mission Book before 1.3 (no
+    /// record of what it was built from).</summary>
+    public sealed record BookStatus(bool Built, bool Unknown, string BuiltAt, List<string> New, List<string> Changed, List<string> Removed)
+    {
+        public bool Stale => Built && !Unknown && New.Count + Changed.Count + Removed.Count > 0;
+    }
+
+    public static BookStatus StatusOf(MissionCatalog catalog, string bookDir)
+    {
+        bool built = File.Exists(Path.Combine(bookDir, MasterName + ".html"));
+        var manifest = BookManifest.Load(Path.Combine(bookDir, "book.json"));
+        if (!built || manifest.Source.Count == 0)
+            return new BookStatus(built, built, manifest.BuiltAt, new(), new(), new());
+        var now = new Dictionary<string, string>();
+        foreach (var m in catalog.Missions) now[m.Name] = SourceHash(m);
+        return new BookStatus(true, false, manifest.BuiltAt,
+            now.Keys.Where(n => !manifest.Source.ContainsKey(n)).ToList(),
+            now.Where(kv => manifest.Source.TryGetValue(kv.Key, out var h) && h != kv.Value).Select(kv => kv.Key).ToList(),
+            manifest.Source.Keys.Where(n => !now.ContainsKey(n)).ToList());
+    }
+
     private sealed class BookManifest
     {
         public string? Cover { get; set; }
+        /// <summary>2026-12-12: mission -> SourceHash when its chapter was built; BuiltAt: the last whole build.</summary>
+        public Dictionary<string, string> Source { get; set; } = new();
+        public string BuiltAt { get; set; } = "";
         public Dictionary<string, Chapter> Chapters { get; set; } = new();
 
         public sealed class Chapter

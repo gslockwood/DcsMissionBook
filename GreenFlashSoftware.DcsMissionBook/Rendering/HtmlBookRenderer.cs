@@ -15,6 +15,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
 {
     public string Extension => ".html";
 
+    /// <summary>2026-12-12: the same rule as BookBuilder.MaxSiteMaps (set together, from AppSettings).</summary>
+    public static int MaxSiteMaps { get; set; } = 10;
+
+    /// <summary>2026-12-12: DCS's pylon items (Weapons.json); null = slot names only.</summary>
+    public static WeaponsDb? Weapons { get; set; }
+
     private const string Css = """
         :root { --navy:#14233A; --steel:#2F4A6D; --sand:#C9A227; --pale:#EEF2F7; --palesand:#FBF6E6; --grey:#5A6472;
                 --red:#A3262A; --amber:#C77C02; --green:#2E7D32; --line:#C5CEDA; --quiet:#D5DAE1; }
@@ -274,8 +280,16 @@ public sealed class HtmlBookRenderer : IBookRenderer
         if (!string.IsNullOrWhiteSpace(m.Success)) Row(sb, "Success", m.Success);
         sb.Append("</table></div></div></section>");
 
-        sb.Append("<section class='panel'><h3>Slots</h3><table><tr><th>Slot</th></tr>");
-        foreach (var s in m.Slots) sb.Append("<tr><td>").Append(E(s)).Append("</td></tr>");
+        // 2026-12-12: each slot's aircraft and weapons (the catalog's Loadouts + Weapons.json); hover = pylon by pylon
+        sb.Append("<section class='panel'><h3>Slots</h3><table><tr><th>Slot</th><th>Aircraft</th><th>Weapons</th></tr>");
+        for (int i = 0; i < m.Slots.Count; i++)
+        {
+            var lo = i < m.SlotLoadouts.Count ? m.SlotLoadouts[i] : null;
+            string weapons = lo == null || Weapons == null ? "" : Weapons.Summary(lo);
+            string tip = lo == null || Weapons == null ? "" : string.Join("\n", Weapons.PylonLines(lo));
+            sb.Append("<tr").Append(tip.Length > 0 ? " title='" + E(tip) + "'" : "").Append("><td>").Append(E(m.Slots[i]))
+              .Append("</td><td>").Append(E(lo?.Aircraft ?? "")).Append("</td><td>").Append(E(weapons)).Append("</td></tr>");
+        }
         sb.Append("</table></section>");
 
         if (m.Sites.Count > 0)
@@ -323,7 +337,19 @@ public sealed class HtmlBookRenderer : IBookRenderer
                   .Append("closures are in the Intel Update.</p></div></div></section>");
             }
             MapTables(sb, m); // 2026-12-09: routes and the threats near the target
-            sb.Append("<section class='panel'><h3>").Append(m.SitePick ? "Possible target areas" : "Targets").Append("</h3><table><tr><th>#</th><th>")
+            sb.Append("<section class='panel'><h3>").Append(m.SitePick ? "Possible target areas" : "Targets").Append("</h3>");
+            // 2026-12-12: no picture per place -- say why, and where the real one comes from
+            if (m.Places == "Area")
+                sb.Append("<div class='note'><b>Intelligence is incomplete.</b> The target will be in ONE of these ").Append(m.Sites.Count)
+                  .Append(" areas (marked on the map above; their escape boxes outlined where known). Your Intel Update at mission time says which.</div>");
+            else if (!m.PicturePerSite(MaxSiteMaps))
+            {
+                string what = m.Sites.Select(s => s.Label).FirstOrDefault(l => !string.IsNullOrWhiteSpace(l)) ?? "site";
+                var regions = m.Sites.Select(s => s.Region).Where(r => !string.IsNullOrWhiteSpace(r)).Distinct().ToList();
+                sb.Append("<div class='note'><b>").Append(m.Sites.Count).Append(" possible targets</b> (").Append(E(what)).Append(regions.Count > 0 ? "s in " + E(string.Join(", ", regions)) : "s")
+                  .Append(") &mdash; too many for a picture each: the map above marks them all. Your Intel Update at mission time shows the one picked, with its picture.</div>");
+            }
+            sb.Append("<table><tr><th>#</th><th>")
               .Append(m.SitePick ? "Site" : "Target").Append("</th><th>Position</th><th>What</th></tr>");
             int i = 0;
             foreach (var s in m.Sites)
@@ -439,6 +465,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
         if (map.Rings.Any(r => r.Kind == "area")) parts.Add("<span class='key k-area'></span>search area");
         if (map.Areas.Any(a => a.Kind == "restricted")) parts.Add("<span class='key k-rz'></span>restricted zone");
         if (map.Areas.Any(a => a.Kind == "patrol")) parts.Add("<span class='key k-pz'></span>patrol zone");
+        if (map.Areas.Any(a => a.Kind == "possible")) parts.Add("<span class='key k-pz'></span>possible area (one of them)"); // 2026-12-12
         if (map.Points.Any(p => p.Kind == "aaa")) parts.Add("orange dots: AAA");
         if (parts.Count > 0) sb.Append("<br>").Append(string.Join("; ", parts)).Append(". Threats as at the catalog export.");
     }
