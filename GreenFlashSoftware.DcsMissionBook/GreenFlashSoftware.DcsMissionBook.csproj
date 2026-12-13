@@ -14,4 +14,10 @@
     <UseWindowsForms>true</UseWindowsForms> <!-- System.Drawing (Bitmap) for marking the images -->
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- 2026-12-13 (George): the Campaign book reads Theatre.lua / Campaign.lua (they only return a table). MoonSharp is a
+         Lua interpreter in pure C# (MIT): no native lua54.dll, single-file friendly -->
+    <PackageReference Include="MoonSharp" Version="2.0.0.0" />
+  </ItemGroup>
+
 </Project>

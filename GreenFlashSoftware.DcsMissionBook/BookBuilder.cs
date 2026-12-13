@@ -88,7 +88,8 @@ public sealed class BookBuilder
                 k < all.Count - 1 ? Href(all[k + 1]) : null, k < all.Count - 1 ? all[k + 1].Name : null);
             overviews.TryGetValue(m, out var ov);
             // 2026-12-12: + SourceHash -- what the banner checks (loadouts, weapon names ...) also decides "rewrite this chapter"
-            string hash = Fingerprint(catalog.Map, m, k + 1, nav, m.Sites.Select(s => images.GetValueOrDefault(s) ?? "-"), ov?.ImagePath) + SourceHash(m);
+            string hash = Fingerprint(catalog.Map, m, k + 1, nav, m.Sites.Select(s => images.GetValueOrDefault(s) ?? "-"), ov?.ImagePath) + SourceHash(m)
+                + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(HtmlBookRenderer.StatusKey(m))))[..8]; // 2026-12-13: status
             string file = Path.Combine(chapDir, files[m.Name]);
             if (only == null && manifest.Chapters.TryGetValue(m.Name, out var old) && old.Hash == hash && old.File == files[m.Name] && File.Exists(file))
             {
@@ -96,9 +97,16 @@ public sealed class BookBuilder
                 continue;
             }
             if (manifest.Chapters.TryGetValue(m.Name, out var prev) && prev.File != files[m.Name]) DeleteChapter(chapDir, prev.File, files);
-            Log?.Invoke($"Chapter {k + 1}: {files[m.Name]}");
+            // 2026-12-12 (George): WHAT changed -- the chapter's catalog entry now against the one it was built from
+            string entry = JsonSerializer.Serialize(m);
+            string status = HtmlBookRenderer.StatusKey(m);
+            string why = manifest.Chapters.TryGetValue(m.Name, out var was)
+                ? (was.Status != status && was.Entry == entry ? "Status" // 2026-12-13: a milestone only
+                    : (was.Status != status ? "Status, " : "") + WhyChanged(was.Entry, entry, was.Entry == entry))
+                : "new chapter";
+            Log?.Invoke($"Chapter {k + 1}: {files[m.Name]} -- {why}");
             await File.WriteAllTextAsync(file, _renderer.RenderChapter(catalog, m, k + 1, images, ov, nav), ct);
-            manifest.Chapters[m.Name] = new BookManifest.Chapter { File = files[m.Name], Hash = hash, Built = DateTime.Now.ToString("yyyy-MM-dd HH:mm") };
+            manifest.Chapters[m.Name] = new BookManifest.Chapter { File = files[m.Name], Hash = hash, Built = DateTime.Now.ToString("yyyy-MM-dd HH:mm"), Entry = entry, Why = why, Status = status };
             changed.Add(m.Name);
             written++;
             if (only != null) onlyFile = file;
@@ -119,13 +127,14 @@ public sealed class BookBuilder
         var refs = all.Select((m, k) =>
         {
             bool built = manifest.Chapters.TryGetValue(m.Name, out var c) && File.Exists(Path.Combine(chapDir, c.File));
-            return new BookChapterRef(m, k + 1, built ? ChapterFolder + "/" + Uri.EscapeDataString(c!.File) : null, built ? c!.Built : "", changed.Contains(m.Name));
+            return new BookChapterRef(m, k + 1, built ? ChapterFolder + "/" + Uri.EscapeDataString(c!.File) : null, built ? c!.Built : "", changed.Contains(m.Name),
+                built ? c!.Why : "");
         }).ToList();
         string master = Path.Combine(outputDir, MasterName + _renderer.Extension);
         await File.WriteAllTextAsync(master, _renderer.RenderMaster(catalog, refs, manifest.Cover), ct);
         // 2026-12-12: what the book was built from (per mission) -- for the "book out of date" banner
-        if (only == null) { manifest.Source.Clear(); manifest.BuiltAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"); }
-        foreach (var m in only == null ? all : new List<MissionEntry> { only }) manifest.Source[m.Name] = SourceHash(m);
+        if (only == null) { manifest.Source.Clear(); manifest.BuiltAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"); manifest.EditVersion = EditVersion; }
+        foreach (var m in only == null ? all : new List<MissionEntry> { only }) manifest.Source[m.Name] = EditHash(m, catalog.Map);
         manifest.Save(manifestPath);
         Step();
         Log?.Invoke(only is null
@@ -429,6 +438,57 @@ public sealed class BookBuilder
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(key))))[..16];
     }
 
+    /// <summary>2026-12-12 (George): which parts of a chapter's catalog entry changed -- "Briefing, Sites (airfields: owners /
+    /// roles)" -- or what else made it rewrite (layout: its number / neighbours / pictures / the renderer).</summary>
+    private static string WhyChanged(string? oldEntry, string newEntry, bool layoutOnly)
+    {
+        if (string.IsNullOrEmpty(oldEntry)) return "first build with change tracking";
+        if (layoutOnly) return "layout (number, neighbours, pictures or a new Mission Book)";
+        try
+        {
+            using var a = JsonDocument.Parse(oldEntry);
+            using var bdoc = JsonDocument.Parse(newEntry);
+            var parts = new List<string>();
+            foreach (var p in bdoc.RootElement.EnumerateObject())
+            {
+                string before = a.RootElement.TryGetProperty(p.Name, out var o) ? o.GetRawText() : "";
+                if (before == p.Value.GetRawText()) continue;
+                if (p.Name == "Sites" && o.ValueKind == JsonValueKind.Array && p.Value.ValueKind == JsonValueKind.Array)
+                {
+                    // the places themselves, or only what the catalog records about their airfields this session
+                    static string Strip(JsonElement arr) => string.Join("|", arr.EnumerateArray().Select(s =>
+                        string.Join(",", s.EnumerateObject().Where(q => q.Name != "Airfields").Select(q => q.Name + "=" + q.Value.GetRawText()))));
+                    parts.Add(Strip(o) == Strip(p.Value) ? "Sites (airfields: owners / roles)" : "Sites");
+                }
+                else parts.Add(p.Name);
+            }
+            return parts.Count > 0 ? string.Join(", ", parts) : "layout (number, neighbours, pictures or a new Mission Book)";
+        }
+        catch (JsonException) { return "unknown"; }
+    }
+
+    /// <summary>2026-12-12 (George): what counts as YOUR edit (the amber banner): the mission's own .lua file (Root\DynamicTheatre\
+    /// &lt;Map&gt;\Commands\Player\&lt;File&gt;), its slots / loadouts / weapons, name, type, difficulty, success text. NOT what play
+    /// changes (the picked place in the briefing, the places on each side, airfield owners): those chapters update by themselves.</summary>
+    public const int EditVersion = 2;
+    public static string EditHash(MissionEntry m, string map)
+    {
+        string fileHash = "";
+        try
+        {
+            string path = Path.Combine(GslRoot.Find(), "DynamicTheatre", map, "Commands", "Player", m.File);
+            if (m.File.Length > 0 && File.Exists(path)) fileHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))[..16];
+        }
+        catch (IOException) { /* being saved: counted as changed next time */ }
+        var key = new
+        {
+            m.Name, m.Type, m.Difficulty, m.Success, m.Slots, File = fileHash,
+            Loadouts = m.SlotLoadouts.Select(l => l == null ? "" : string.Join(",", l.Pylons.Select(p => p.CLSID))),
+            Weapons = m.SlotLoadouts.Select(l => l == null || Rendering.HtmlBookRenderer.Weapons == null ? "" : Rendering.HtmlBookRenderer.Weapons.Summary(l)),
+        };
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(key))))[..16];
+    }
+
     /// <summary>2026-12-12: the book in bookDir against the catalog. Unknown: built by a Mission Book before 1.3 (no
     /// record of what it was built from).</summary>
     public sealed record BookStatus(bool Built, bool Unknown, string BuiltAt, List<string> New, List<string> Changed, List<string> Removed)
@@ -440,10 +500,10 @@ public sealed class BookBuilder
     {
         bool built = File.Exists(Path.Combine(bookDir, MasterName + ".html"));
         var manifest = BookManifest.Load(Path.Combine(bookDir, "book.json"));
-        if (!built || manifest.Source.Count == 0)
+        if (!built || manifest.Source.Count == 0 || manifest.EditVersion != EditVersion) // (an older book: no edit record)
             return new BookStatus(built, built, manifest.BuiltAt, new(), new(), new());
         var now = new Dictionary<string, string>();
-        foreach (var m in catalog.Missions) now[m.Name] = SourceHash(m);
+        foreach (var m in catalog.Missions) now[m.Name] = EditHash(m, catalog.Map);
         return new BookStatus(true, false, manifest.BuiltAt,
             now.Keys.Where(n => !manifest.Source.ContainsKey(n)).ToList(),
             now.Where(kv => manifest.Source.TryGetValue(kv.Key, out var h) && h != kv.Value).Select(kv => kv.Key).ToList(),
@@ -456,6 +516,7 @@ public sealed class BookBuilder
         /// <summary>2026-12-12: mission -> SourceHash when its chapter was built; BuiltAt: the last whole build.</summary>
         public Dictionary<string, string> Source { get; set; } = new();
         public string BuiltAt { get; set; } = "";
+        public int EditVersion { get; set; } // 2026-12-12: 2 = Source holds EditHash (mission file + slots), not SourceHash
         public Dictionary<string, Chapter> Chapters { get; set; } = new();
 
         public sealed class Chapter
@@ -463,6 +524,9 @@ public sealed class BookBuilder
             public string File { get; set; } = "";
             public string Hash { get; set; } = "";
             public string Built { get; set; } = "";
+            public string? Entry { get; set; } // 2026-12-12: the catalog entry it was built from (what changed, next time)
+            public string Why { get; set; } = "";
+            public string Status { get; set; } = ""; // 2026-12-13: the Status panel it was built with
         }
 
         public static BookManifest Load(string path)

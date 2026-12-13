@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MoonSharp.Interpreter;
 using System.Text.Json.Serialization;
 
 namespace GreenFlashSoftware.DcsMissionBook.Model;
@@ -19,6 +20,11 @@ public sealed class MissionCatalog
     public List<MissionEntry> Missions { get; set; } = new();
     /// <summary>2026-12-12: slot -> what it carries (its loadout client template, pylon by pylon). Older catalogs: empty.</summary>
     public Dictionary<string, LoadoutEntry> Loadouts { get; set; } = new();
+    /// <summary>2026-12-13 (George): the campaign plan (Conquest.Plan): stages in order, their steps in order. Older
+    /// catalogs / no campaign: empty.</summary>
+    public List<CampaignStage> Stages { get; set; } = new();
+    /// <summary>2026-12-13: the Campaign book -- where its progress comes from ("Campaign play, saved ..." / "not played yet").</summary>
+    [JsonIgnore] public string ProgressFrom { get; set; } = "";
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -37,6 +43,135 @@ public sealed class MissionCatalog
         foreach (var m in cat.Missions)
             m.SlotLoadouts = m.Slots.Select(s => cat.Loadouts.TryGetValue(s, out var l) ? l : null).ToList();
         return cat;
+    }
+}
+
+/// <summary>2026-12-13: one campaign stage -- its missions step by step (a step of 2+: flown in any order).</summary>
+public sealed class CampaignStage
+{
+    public int Number { get; set; }
+    public string Name { get; set; } = "";
+    /// <summary>"Capture" (take the airbase) | "Missions" (win them all).</summary>
+    public string Victory { get; set; } = "";
+    /// <summary>The side that captures it ("blue" / "red").</summary>
+    public string Captor { get; set; } = "blue";
+    public List<List<string>> Steps { get; set; } = new();
+    /// <summary>"Done" | "Current" | "Ahead" (from the campaign's save).</summary>
+    public string State { get; set; } = "";
+    /// <summary>The first mission of the stage not won yet (none: done).</summary>
+    public string? Next { get; set; }
+}
+
+/// <summary>
+/// 2026-12-13 (George): a map's CAMPAIGNS read straight from the Lua -- no DCS needed. Theatre.lua (Commands\) and each
+/// Campaigns\&lt;name&gt;\Campaign.lua only return a table; a campaign's keys replace Theatre.lua's (Organizer._ApplyCampaign).
+/// Mission names: the Lua's rule (MissionLib.StepName): Name, else "&lt;Mission&gt; &lt;Acronym or stage Name&gt;" -- KEEP THE TWO
+/// THE SAME. Progress: the campaign's save (Data\Saves\&lt;map&gt;\&lt;campaign&gt;\Campaign.json, else Missions.json).
+/// </summary>
+public static class CampaignPlan
+{
+    public sealed record Result(List<CampaignStage> Stages, CampaignSave Save, string SaveSource);
+
+    private static string Safe(string name) => string.Concat(name.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
+    private static string MapDir(string root, string map) => Path.Combine(root, "DynamicTheatre", map);
+
+    /// <summary>The map's campaigns: Theatre.lua's own (Persistence.Campaign), then every Campaigns\* folder.</summary>
+    public static List<string> List(string root, string map)
+    {
+        var names = new List<string>();
+        var theatre = Run(Path.Combine(MapDir(root, map), "Commands", "Theatre.lua"));
+        string? own = theatre?.Get("Persistence").Table?.Get("Campaign").CastToString();
+        if (!string.IsNullOrEmpty(own)) names.Add(own);
+        string dir = Path.Combine(MapDir(root, map), "Campaigns");
+        if (Directory.Exists(dir))
+            foreach (var d in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                if (File.Exists(Path.Combine(d, "Campaign.lua")) && !names.Any(n => Safe(n) == Path.GetFileName(d))) names.Add(Path.GetFileName(d));
+        return names;
+    }
+
+    /// <summary>The campaign's stages in order (its own Conquest, else Theatre.lua's) with their state from its save.</summary>
+    public static Result Load(string root, string dataDir, string map, string campaign)
+    {
+        var theatre = Run(Path.Combine(MapDir(root, map), "Commands", "Theatre.lua"));
+        var own = Run(Path.Combine(MapDir(root, map), "Campaigns", Safe(campaign), "Campaign.lua"));
+        var conquest = own?.Get("Conquest").Table ?? theatre?.Get("Conquest").Table;
+        var stages = new List<CampaignStage>();
+        var list = conquest != null && conquest.Get("Enabled").Type != DataType.Boolean || conquest?.Get("Enabled").Boolean == true
+            ? conquest!.Get("Stages").Table : null;
+        if (list != null)
+            for (int i = 1; i <= list.Length; i++)
+            {
+                var st = list.Get(i).Table;
+                if (st == null) continue;
+                string? airbase = st.Get("Airbase").CastToString();
+                var stage = new CampaignStage
+                {
+                    Number = stages.Count + 1,
+                    Name = airbase ?? st.Get("Name").CastToString() ?? $"Stage {i}",
+                    Victory = st.Get("Victory").CastToString() ?? (airbase != null ? "Capture" : "Missions"),
+                    Captor = (st.Get("Captor").CastToString() ?? "blue").ToLowerInvariant(),
+                };
+                var steps = st.Get("Missions").Table;
+                for (int k = 1; steps != null && k <= steps.Length; k++)
+                {
+                    var step = steps.Get(k);
+                    var names = new List<string>();
+                    if (step.Type == DataType.String) names.Add(step.String);
+                    else if (step.Type == DataType.Table && step.Table.Get("Mission").IsNotNil()) names.Add(StepName(st, step.Table));
+                    else if (step.Type == DataType.Table)
+                        for (int j = 1; j <= step.Table.Length; j++)
+                        {
+                            var e = step.Table.Get(j);
+                            if (e.Type == DataType.String) names.Add(e.String);
+                            else if (e.Type == DataType.Table) names.Add(StepName(st, e.Table));
+                        }
+                    if (names.Count > 0) stage.Steps.Add(names);
+                }
+                stages.Add(stage);
+            }
+        // progress: the campaign's save (Campaign mode first)
+        string dir = Path.Combine(dataDir, "Saves", map, Safe(campaign));
+        string? path = new[] { "Campaign.json", "Missions.json" }.Select(f => Path.Combine(dir, f)).FirstOrDefault(File.Exists);
+        var save = path != null ? CampaignSave.Load(path) : new CampaignSave();
+        bool allBefore = true;
+        foreach (var stage in stages)
+        {
+            var all = stage.Steps.SelectMany(x => x).ToList();
+            bool won(string n) => save.Missions.GetValueOrDefault(n) == "Succeeded";
+            bool done = stage.Victory == "Capture"
+                ? string.Equals(save.Owners.GetValueOrDefault(stage.Name), stage.Captor, StringComparison.OrdinalIgnoreCase)
+                : all.All(won);
+            stage.State = done ? "Done" : allBefore ? "Current" : "Ahead";
+            stage.Next = done ? null : all.FirstOrDefault(n => !won(n));
+            allBefore = allBefore && done;
+        }
+        string source = path == null ? "not played yet" : $"{Path.GetFileNameWithoutExtension(path)} play, saved {save.Saved}";
+        return new Result(stages, save, source);
+    }
+
+    /// <summary>MissionLib.StepName: Name, else "&lt;Mission&gt; &lt;the stage's Acronym or Name&gt;".</summary>
+    private static string StepName(Table stage, Table e) =>
+        e.Get("Name").CastToString() ?? $"{e.Get("Mission").CastToString()} {stage.Get("Acronym").CastToString() ?? stage.Get("Name").CastToString() ?? "?"}";
+
+    /// <summary>Runs a config file that returns a table. Names it uses from DCS (coalition.side ...) get a harmless stand-in.</summary>
+    private static Table? Run(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var script = new Script(CoreModules.Preset_SoftSandbox);
+        var stub = new Table(script);
+        var meta = new Table(script);
+        meta["__index"] = DynValue.NewCallback((_, _) => DynValue.NewTable(stub));
+        meta["__call"] = DynValue.NewCallback((_, _) => DynValue.NewTable(stub));
+        stub.MetaTable = meta;
+        var globals = new Table(script);
+        globals["__index"] = DynValue.NewCallback((_, _) => DynValue.NewTable(stub));
+        script.Globals.MetaTable = globals;
+        try
+        {
+            var r = script.DoString(File.ReadAllText(path), null, path);
+            return r.Type == DataType.Table ? r.Table : null;
+        }
+        catch (InterpreterException ex) { throw new InvalidDataException($"{Path.GetFileName(path)}: {ex.DecoratedMessage ?? ex.Message}"); }
     }
 }
 
@@ -60,6 +195,8 @@ public sealed class MissionEntry
     public List<SiteEntry> Sites { get; set; } = new();
     /// <summary>2026-12-08: true = the game picks ONE of the Sites; false = the Sites are fixed targets, all in play.</summary>
     public bool SitePick { get; set; } = true;
+    /// <summary>2026-12-13: repeats over its places (a pick list): complete only when every place is done.</summary>
+    public bool Repeats { get; set; }
     /// <summary>2026-12-12: "Site" | "Area" | "" -- what the possible places are (BookPlaces / SiteStrike in the Lua).</summary>
     public string Places { get; set; } = "";
     /// <summary>2026-12-12: the book's rule -- a satellite picture per site only for a FEW sites. An "Area" mission (a sea

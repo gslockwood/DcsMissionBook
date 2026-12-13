@@ -2,8 +2,8 @@
 
   <!-- 2026-12-08: the standalone viewer. Debug / Release builds go to bin\ as usual (many files). A RELEASE build
        also PUBLISHES two standalones (same pattern as DcsTtsRelay):
-         ..\publish\self-contained\DcsMissionBook.exe        single file, .NET included (runs anywhere)
-         ..\publish\framework-dependent\DcsMissionBook.exe   single file, needs the .NET 8 Desktop Runtime -->
+         ..\publish\self-contained\DCS Mission Book.exe        single file, .NET included (runs anywhere)
+         ..\publish\framework-dependent\DCS Mission Book.exe   single file, needs the .NET 8 Desktop Runtime -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -11,10 +11,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>DcsMissionBook</RootNamespace>
-    <AssemblyName>DcsMissionBook</AssemblyName>
+    <AssemblyName>DCS Mission Book</AssemblyName> <!-- 2026-12-13: naming rule: "DCS" + a space + the name, title and exe alike -->
     <Company>GreenFlashSoftware</Company>
     <Product>DCS Mission Book</Product>
-    <Version>1.5.0</Version>
+    <Version>2.0.0</Version>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <ApplicationIcon>MissionBook.ico</ApplicationIcon> <!-- 2026-12-09: the exe / taskbar / window icon -->
     <Copyright>© 2026 GreenFlashSoftware</Copyright>
@@ -74,8 +74,8 @@
          Visual Studio or BuildRelease.bat. Fails if that copy is running (close it first). -->
     <PropertyGroup><AppsDest>$(USERPROFILE)\Saved Games\DCS\GreenFlashSoftware\Apps\</AppsDest></PropertyGroup>
     <MakeDir Directories="$(AppsDest)" />
-    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\publish\framework-dependent\DcsMissionBook.exe" DestinationFolder="$(AppsDest)" />
-    <Message Importance="high" Text="==== COPIED: $(AppsDest)DcsMissionBook.exe" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\publish\framework-dependent\DCS Mission Book.exe" DestinationFolder="$(AppsDest)" />
+    <Message Importance="high" Text="==== COPIED: $(AppsDest)DCS Mission Book.exe" />
   </Target>
 
 </Project>

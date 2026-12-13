@@ -20,6 +20,123 @@ public sealed class HtmlBookRenderer : IBookRenderer
 
     /// <summary>2026-12-12: DCS's pylon items (Weapons.json); null = slot names only.</summary>
     public static WeaponsDb? Weapons { get; set; }
+    /// <summary>2026-12-13 (George): the campaign save the chapters' STATUS panels read (null / empty: no panel).</summary>
+    public static CampaignSave? Progress { get; set; }
+    /// <summary>2026-12-13 (George): building the ORIGINAL ISSUE -- the book as at the start: no Status panels, no COMPLETED
+    /// marks, no "fly this next".</summary>
+    public static bool OriginalIssue { get; set; }
+    /// <summary>2026-12-13 (George): building the CAMPAIGN book -- contents by stage and step (read-only: no "fly next";
+    /// the campaign decides what is next).</summary>
+    public static bool CampaignBook { get; set; }
+    private static bool NoFly => OriginalIssue || CampaignBook;
+
+    /// <summary>2026-12-13: what the Status panel shows, as one string (a change rewrites the chapter).</summary>
+    public static string StatusKey(MissionEntry m)
+    {
+        if (Progress == null || OriginalIssue) return "";
+        var rows = PlaceRows(m);
+        var ms = Progress.Milestones.GetValueOrDefault(m.Name);
+        var pl = Progress.Played.GetValueOrDefault(m.Name);
+        return string.Join(";", Progress.Missions.GetValueOrDefault(m.Name) ?? "",
+            string.Join("|", (ms ?? new()).Select(e => $"{e.At},{e.Event},{e.Pilot},{e.Place},{e.Key}")),
+            string.Join("|", (pl ?? new()).Select(r => $"{r.Pilot},{r.Status},{r.LastPlayed}")),
+            rows == null ? "" : string.Join("|", rows.Select(r => $"{r.State},{r.When},{r.Pilot}")));
+    }
+
+    /// <summary>2026-12-13 (George): one row per PLACE of a multi-place mission (a pick list / several sites): Done (a
+    /// milestone, a recorded pick, or the current pick of a won mission), In play (the current pick), Open. Null: one place.</summary>
+    private sealed record PlaceRow(SiteEntry Site, string State, string When, string Pilot);
+    private static List<PlaceRow>? PlaceRows(MissionEntry m)
+    {
+        if (Progress == null || !m.Repeats || m.Sites.Count < 2) return null; // (a stage / a site picked once: one win completes it)
+        var ms = Progress.Milestones.GetValueOrDefault(m.Name) ?? new();
+        var picks = Progress.PicksDone.GetValueOrDefault(m.Name) ?? new();
+        string current = Progress.Sites.GetValueOrDefault(m.Name)?.PickKey ?? "";
+        bool won = Progress.Missions.GetValueOrDefault(m.Name) == "Succeeded";
+        var rec = Progress.Played.GetValueOrDefault(m.Name)?.FirstOrDefault(r => r.Status == "Succeeded");
+        var rows = new List<PlaceRow>();
+        foreach (var site in m.Sites)
+        {
+            var e = ms.FirstOrDefault(x => x.Event == "Completed" && (x.Key.Length > 0 ? SameKey(x.Key, site) : x.Place == site.Name));
+            var pick = picks.FirstOrDefault(kv => SameKey(kv.Key, site));
+            if (e != null) rows.Add(new(site, "Done", e.At, e.Pilot == "others" ? "(other flights)" : e.Pilot));
+            else if (pick.Key != null) rows.Add(new(site, "Done", pick.Value, ""));
+            else if (current.Length > 0 && SameKey(current, site))
+                rows.Add(won ? new PlaceRow(site, "Done", rec?.LastPlayed ?? "", rec?.Pilot ?? "") : new PlaceRow(site, "In play", "", ""));
+            else rows.Add(new(site, "Open", "", ""));
+        }
+        return rows;
+    }
+
+    /// <summary>A pick key ("lat,lon", 5 decimals) is this site (within ~30 m); an object-id key never matches a site.</summary>
+    private static bool SameKey(string key, SiteEntry site)
+    {
+        var a = key.Split(',');
+        return a.Length == 2 && double.TryParse(a[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var la)
+            && double.TryParse(a[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var lo)
+            && Math.Abs(la - site.Lat) < 0.0003 && Math.Abs(lo - site.Lon) < 0.0003;
+    }
+
+    /// <summary>2026-12-13: COMPLETED (all done) / n/N DONE (a multi-place mission) / IN PROGRESS for the contents and the
+    /// Status heading (null: nothing to show).</summary>
+    private static string? StatusBadge(MissionEntry m) => StatusOf(m).badge;
+    private static (string? badge, bool complete) StatusOf(MissionEntry m)
+    {
+        if (Progress == null || OriginalIssue) return (null, false);
+        var rows = PlaceRows(m);
+        if (rows != null)
+        {
+            int done = rows.Count(r => r.State == "Done");
+            if (done == rows.Count) return (Badge("COMPLETED", "--green"), true);
+            if (done > 0) return (Badge($"{done}/{rows.Count} DONE", "--green"), false);
+        }
+        else
+        {
+            if (Progress.Missions.GetValueOrDefault(m.Name) == "Succeeded") return (Badge("COMPLETED", "--green"), true);
+            int done = Progress.Milestones.GetValueOrDefault(m.Name)?.Count(e => e.Event == "Completed") ?? 0;
+            if (done > 0) return (Badge($"DONE {done}\u00D7", "--green"), false); // a repeatable one, offered again
+        }
+        if (Progress.Played.GetValueOrDefault(m.Name)?.Any(r => r.Status is "Active" or "InProgress") == true) return (Badge("IN PROGRESS", "--amber"), false);
+        return (null, false);
+    }
+
+    /// <summary>2026-12-13 (George): a chapter's STATUS. A multi-place mission: a row per place (Done / In play / Open, when,
+    /// pilot); others: each milestone. The whole mission done: a MISSION COMPLETE banner.</summary>
+    private static void StatusPanel(StringBuilder sb, MissionEntry m)
+    {
+        var (badge, complete) = StatusOf(m);
+        if (badge == null || Progress == null) return;
+        if (complete) sb.Append("<div class='banner done'>MISSION COMPLETE</div>");
+        var rows = PlaceRows(m);
+        if (rows != null)
+        {
+            sb.Append("<section class='panel'><h3>Status &mdash; ").Append(rows.Count(r => r.State == "Done")).Append(" of ").Append(rows.Count)
+              .Append(" places done ").Append(badge).Append("</h3><table><tr><th>Place</th><th>Status</th><th>When</th><th>Pilot</th></tr>");
+            foreach (var r in rows.OrderBy(r => r.State == "Done" ? 0 : r.State == "In play" ? 1 : 2).ThenBy(r => r.Site.Name, StringComparer.OrdinalIgnoreCase))
+                sb.Append("<tr><td>").Append(E(r.Site.Name)).Append("</td><td>")
+                  .Append(r.State == "Done" ? Badge("DONE", "--green") : r.State == "In play" ? Badge("IN PLAY", "--amber") : "<span class='small'>open</span>")
+                  .Append("</td><td>").Append(E(r.When)).Append("</td><td>").Append(E(r.Pilot)).Append("</td></tr>");
+            sb.Append("</table></section>");
+            return;
+        }
+        var ms = Progress.Milestones.GetValueOrDefault(m.Name) ?? new();
+        var pl = Progress.Played.GetValueOrDefault(m.Name) ?? new();
+        sb.Append("<section class='panel'><h3>Status ").Append(badge).Append("</h3><table><tr><th>When</th><th>Pilot</th><th>What</th><th>Where</th></tr>");
+        foreach (var e in Enumerable.Reverse(ms))
+            sb.Append("<tr><td>").Append(E(e.At)).Append("</td><td>").Append(E(e.Pilot == "others" ? "(other flights)" : e.Pilot))
+              .Append("</td><td>").Append(E(e.Event)).Append("</td><td>").Append(E(e.Place)).Append("</td></tr>");
+        if (ms.Count == 0)
+        {
+            // won before milestones were kept (2026-12-13): the pilots' records, if any
+            var rec = pl.Where(r => r.Status is "Succeeded" or "Active" or "InProgress").ToList();
+            foreach (var r in rec)
+                sb.Append("<tr><td>").Append(E(r.LastPlayed)).Append("</td><td>").Append(E(r.Pilot)).Append("</td><td>")
+                  .Append(E(r.Status == "Succeeded" ? "Completed" : "In progress")).Append("</td><td></td></tr>");
+            if (rec.Count == 0)
+                sb.Append("<tr><td colspan='4' class='small'>Completed -- when and by whom was not recorded (before 2026-12-13).</td></tr>");
+        }
+        sb.Append("</table></section>");
+    }
 
     private const string Css = """
         :root { --navy:#14233A; --steel:#2F4A6D; --sand:#C9A227; --pale:#EEF2F7; --palesand:#FBF6E6; --grey:#5A6472;
@@ -71,6 +188,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
         td { padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
         tr:nth-child(even) td { background:#F3EEDD; }
         .card table td { background:transparent !important; }
+        .banner.done { background:var(--green); } /* 2026-12-13: MISSION COMPLETE */
         .banner { background:var(--red); color:#fff; text-align:center; font-weight:700; font-size:12px; padding:4px; margin:22px 0 10px; letter-spacing:.05em; }
         .badge { display:inline-block; color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:2px; }
         .small { color:var(--grey); font-size:12px; }
@@ -130,7 +248,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
     // 6: the mission map -- routes, zones and threat rings over the overview, a route / threat table
     // 7: the "briefing folder" look -- a manila sheet on a dark desk, EXERCISE bands, each section a panel
     // 8: the look lives in ONE shared book.css (+ book.js) beside the book; pages only link it
-    public int Version => 15; // 2026-12-12: 15 = the site figures zoom // 2026-12-12: 9 = weapons one per line, 10/11/12 = map targets: name on hover only (a new number rewrites every chapter)
+    public int Version => 20; // 2026-12-13: 20 = Campaign book (2.0.0)
+    // (was) 19; // 2026-12-13: 19 = no "fly next" on a completed mission, 18 = Status per place + MISSION COMPLETE, 17 = Status panel (milestones)
+    // (was) 16; // 2026-12-12: 16 = slot radio buttons (fly next), 15 = the site figures zoom // 2026-12-12: 9 = weapons one per line, 10/11/12 = map targets: name on hover only (a new number rewrites every chapter)
 
     /// <summary>2026-12-09 (George): the whole look -- screen, then the print / PDF rules -- written ONCE as book.css next to
     /// the book (BookBuilder); every page links it. Changing the look = this file, no chapter rebuild.</summary>
@@ -175,7 +295,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
     private const string PrintCss = """
         html { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
         body { font-size:12px; background:#FFFFFF !important; }
-        header.top, nav.bk, .navfoot, .zoombar { display:none !important; }
+        header.top, nav.bk, .navfoot, .zoombar, .fly { display:none !important; }
         main { max-width:none; width:auto; padding:0 4px; margin:0; border:none; box-shadow:none; }
         main::before, main::after { display:none; }
         body:not(.print-color) main, body:not(.print-color) .panel { background:#FFFFFF !important; }
@@ -229,17 +349,49 @@ public sealed class HtmlBookRenderer : IBookRenderer
         sb.Append("</nav>");
     }
 
+    /// <summary>2026-12-13 (George): the CAMPAIGN book's contents -- stage by stage (DONE / CURRENT / AHEAD), each stage's
+    /// missions in step order (a step of 2+: any order), NEXT on the stage's first mission not won.</summary>
+    private static void CampaignContents(StringBuilder sb, MissionCatalog catalog, IReadOnlyList<BookChapterRef> chapters)
+    {
+        var byName = chapters.GroupBy(c => c.Mission.Name).ToDictionary(g => g.Key, g => g.First());
+        sb.Append("<p class='small'>The campaign <b>").Append(E(catalog.Campaign)).Append("</b>, stage by stage, as Theatre.lua orders it " +
+            "(read-only). Progress: ").Append(E(catalog.ProgressFrom)).Append(".</p>");
+        foreach (var st in catalog.Stages)
+        {
+            string state = st.State == "Done" ? Badge("DONE", "--green") : st.State == "Current" ? Badge("CURRENT", "--amber") : Badge("AHEAD", "--quiet");
+            sb.Append("<section class='panel'><h3 id='stage-").Append(st.Number).Append("'>Stage ").Append(st.Number).Append(": ").Append(E(st.Name))
+              .Append(" <span class='small'>(").Append(E(st.Victory == "Capture" ? "capture the airbase" : "win its missions")).Append(")</span> ")
+              .Append(state).Append("</h3><table class='toc'><tr><th>Step</th><th>Mission</th><th>Sites</th><th>Updated</th></tr>");
+            for (int k = 0; k < st.Steps.Count; k++)
+                foreach (var name in st.Steps[k])
+                {
+                    sb.Append("<tr><td>").Append(k + 1).Append(st.Steps[k].Count > 1 ? " <span class='small'>(any order)</span>" : "").Append("</td><td>");
+                    if (byName.TryGetValue(name, out var c) && c.Href != null)
+                        sb.Append("<a href='").Append(E(c.Href)).Append("'>").Append(E(name)).Append("</a>");
+                    else sb.Append(E(name)).Append(" <span class='small'>(no chapter)</span>");
+                    if (c != null && StatusBadge(c.Mission) is { } sbg) sb.Append(' ').Append(sbg);
+                    if (st.Next == name) sb.Append(' ').Append(Badge("NEXT", "--amber"));
+                    sb.Append("</td><td>").Append(c == null || c.Mission.Sites.Count == 0 ? "&mdash;" : c.Mission.Sites.Count.ToString(CultureInfo.InvariantCulture))
+                      .Append("</td><td class='small'>").Append(E(c?.Built ?? "")).Append(c != null && c.Changed && !OriginalIssue
+                        ? " <span title='" + E(c.Why.Length > 0 ? "Changed: " + c.Why : "Rewritten") + "'>" + Badge("UPDATED", "--amber") + "</span>" : "")
+                      .Append("</td></tr>");
+                }
+            sb.Append("</table></section>");
+        }
+    }
+
     public string RenderMaster(MissionCatalog catalog, IReadOnlyList<BookChapterRef> chapters, string? coverImage)
     {
         var sb = new StringBuilder();
         Head(sb, "Mission Book");
         sb.Append("<header class='top'><span>DYNAMICTHEATRE &bull; ").Append(E(catalog.Map.ToUpperInvariant())).Append(" MISSION BOOK</span></header>");
         Cover(sb, catalog, coverImage);
-        sb.Append("<main><div class='kick'>CONTENTS</div><h2>Missions</h2>");
-        int changed = chapters.Count(c => c.Changed);
+        sb.Append("<main><div class='kick'>CONTENTS</div><h2>").Append(CampaignBook ? "Campaign: " + E(catalog.Campaign) : "Missions").Append("</h2>");
+        int changed = OriginalIssue ? 0 : chapters.Count(c => c.Changed); // 2026-12-13: the Original Issue has no UPDATED marks
         if (changed > 0) sb.Append("<p class='small'>").Append(Badge("UPDATED", "--amber")).Append(" ").Append(changed).Append(" chapter")
                            .Append(changed == 1 ? "" : "s").Append(" written by the last build.</p>");
-        foreach (var g in chapters.GroupBy(c => TypeOf(c.Mission)))
+        if (CampaignBook && catalog.Stages.Count > 0) CampaignContents(sb, catalog, chapters); // 2026-12-13
+        else foreach (var g in chapters.GroupBy(c => TypeOf(c.Mission)))
         {
             sb.Append("<section class='panel'><h3 id='").Append(Slug(g.Key)).Append("'>").Append(E(g.Key)).Append("</h3><table class='toc'><tr><th>Mission</th><th>Sites</th><th>Updated</th></tr>");
             foreach (var c in g)
@@ -247,8 +399,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
                 sb.Append("<tr><td>");
                 if (c.Href != null) sb.Append("<a href='").Append(E(c.Href)).Append("'>").Append(E(c.Mission.Name)).Append("</a>");
                 else sb.Append(E(c.Mission.Name)).Append(" <span class='small'>(not built yet)</span>");
+                if (StatusBadge(c.Mission) is { } sbg) sb.Append(' ').Append(sbg); // 2026-12-13 (was wrongly between if / else: the name twice)
                 sb.Append("</td><td>").Append(c.Mission.Sites.Count == 0 ? "&mdash;" : c.Mission.Sites.Count.ToString(CultureInfo.InvariantCulture))
-                  .Append("</td><td class='small'>").Append(E(c.Built)).Append(c.Changed ? " " + Badge("UPDATED", "--amber") : "").Append("</td></tr>");
+                  .Append("</td><td class='small'>").Append(E(c.Built)).Append(c.Changed && !OriginalIssue ? " <span title='" + E(c.Why.Length > 0 ? "Changed: " + c.Why : "Rewritten") + "'>" + Badge("UPDATED", "--amber") + "</span>" : "").Append("</td></tr>");
             }
             sb.Append("</table></section>");
         }
@@ -274,6 +427,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
         sb.Append("<div class='crumb'><a href='").Append(E(contentsHref)).Append("'>Missions</a> / <a href='").Append(E(typeHref))
           .Append("'>").Append(E(TypeOf(m))).Append("</a> / <b>").Append(E(m.Name)).Append("</b></div>")
           .Append("<h2>").Append(E(m.Name)).Append("</h2>");
+        StatusPanel(sb, m); // 2026-12-13
         sb.Append("<section class='panel'><div class='cols'><div>");
         sb.Append("<p>").Append(E(string.IsNullOrWhiteSpace(m.Book?.Situation) ? m.Briefing : m.Book!.Situation)).Append("</p>");
         sb.Append("<h3>How to get this mission</h3><p>Slot one of the loadouts below. If another mission comes up: ")
@@ -286,17 +440,23 @@ public sealed class HtmlBookRenderer : IBookRenderer
         sb.Append("</table></div></div></section>");
 
         // 2026-12-12: each slot's aircraft and weapons (the catalog's Loadouts + Weapons.json); hover = pylon by pylon
-        sb.Append("<section class='panel'><h3>Slots</h3><table><tr><th>Slot</th><th>Aircraft</th><th>Weapons</th></tr>");
+        // 2026-12-12 (George): a radio button per slot = "fly this next" (the app writes NextFlight.json; DCS uses it once)
+        sb.Append("<section class='panel'><h3>Slots</h3><table><tr>" + (NoFly ? "" : "<th class='fly'>Fly</th>") + "<th>Slot</th><th>Aircraft</th><th>Weapons</th></tr>");
+        bool complete = StatusOf(m).complete; // 2026-12-13 (George): a mission completely done -- no "fly this next"
         for (int i = 0; i < m.Slots.Count; i++)
         {
             var lo = i < m.SlotLoadouts.Count ? m.SlotLoadouts[i] : null;
             // 2026-12-12: one weapon per line (DCS's names contain commas: "JDAM, 2000lb")
             string weapons = lo == null || Weapons == null ? "" : string.Join("<br>", Weapons.SummaryLines(lo).Select(E));
             string tip = lo == null || Weapons == null ? "" : string.Join("\n", Weapons.PylonLines(lo));
-            sb.Append("<tr").Append(tip.Length > 0 ? " title='" + E(tip) + "'" : "").Append("><td>").Append(E(m.Slots[i]))
+            sb.Append("<tr").Append(tip.Length > 0 ? " title='" + E(tip) + "'" : "").Append(">").Append(NoFly ? "" : "<td class='fly'><input type='radio' name='fly' data-m='" + E(m.Name) + "' data-s='" + E(m.Slots[i])
+              + (complete ? "' disabled title='Mission complete'" : "' onchange='mbFly(this)'") + "></td>").Append("<td>").Append(E(m.Slots[i]))
               .Append("</td><td>").Append(E(lo?.Aircraft ?? "")).Append("</td><td>").Append(weapons).Append("</td></tr>"); // (already encoded)
         }
-        sb.Append("</table></section>");
+        sb.Append(NoFly ? "</table></section>" : complete
+            ? "</table><div class='fly small'>Mission complete -- it is not offered any more.</div></section>"
+            : "</table><div class='fly small'>Pick a slot to fly this mission next: DCS chooses it (and that loadout) " +
+              "for your next slot, once. <span class='flynow'></span> <a href='#' onclick='mbFly(null);return false'>Clear the choice</a></div></section>");
 
         if (m.Sites.Count > 0)
         {
@@ -686,6 +846,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
             mbSet(box,mbState(box).z*(e.shiftKey?0.67:1.5),p[0],p[1]);});
           v.addEventListener('contextmenu',function(e){e.preventDefault();var p=at(e);mbSet(box,mbState(box).z*0.67,p[0],p[1]);});
         });});
+        // 2026-12-12 (George): "fly this next" -- the app (WebView2) writes NextFlight.json; mbFlyShow marks the choice
+        function mbFly(r){var msg=r?{Mission:r.dataset.m,Slot:r.dataset.s}:{Mission:'',Slot:''};
+          if(window.chrome&&chrome.webview)chrome.webview.postMessage(msg);
+          if(!r)document.querySelectorAll('input[name=fly]').forEach(function(e){e.checked=false;});}
+        function mbFlyShow(mi,sl){document.querySelectorAll('input[name=fly]').forEach(function(e){e.checked=(e.dataset.m===mi&&e.dataset.s===sl);});
+          document.querySelectorAll('.flynow').forEach(function(e){e.textContent=mi?('Next flight: '+mi+(sl?' \u2014 '+sl:'')+'.'):'No choice yet.';});}
         function mbLabels(c){c.closest('.ovw').classList.toggle('nolab',!c.checked);}
         function mbAgo(){document.querySelectorAll('.ago').forEach(function(e){
           var m=Math.round((Date.now()-new Date(e.dataset.t).getTime())/60000);

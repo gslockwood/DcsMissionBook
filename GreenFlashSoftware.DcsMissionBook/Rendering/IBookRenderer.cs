@@ -33,4 +33,4 @@ public interface IBookRenderer
 public sealed record BookNav(string ContentsHref, string? PrevHref, string? PrevName, string? NextHref, string? NextName);
 
 /// <summary>2026-12-08: one line of the contents. Href null = the chapter has not been built yet; Changed = written by this build.</summary>
-public sealed record BookChapterRef(MissionEntry Mission, int Number, string? Href, string Built, bool Changed);
+public sealed record BookChapterRef(MissionEntry Mission, int Number, string? Href, string Built, bool Changed, string Why = ""); // 2026-12-12: Why = what changed (hover)
