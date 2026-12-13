@@ -87,7 +87,8 @@ public sealed class BookBuilder
                 k > 0 ? Href(all[k - 1]) : null, k > 0 ? all[k - 1].Name : null,
                 k < all.Count - 1 ? Href(all[k + 1]) : null, k < all.Count - 1 ? all[k + 1].Name : null);
             overviews.TryGetValue(m, out var ov);
-            string hash = Fingerprint(catalog.Map, m, k + 1, nav, m.Sites.Select(s => images.GetValueOrDefault(s) ?? "-"), ov?.ImagePath);
+            // 2026-12-12: + SourceHash -- what the banner checks (loadouts, weapon names ...) also decides "rewrite this chapter"
+            string hash = Fingerprint(catalog.Map, m, k + 1, nav, m.Sites.Select(s => images.GetValueOrDefault(s) ?? "-"), ov?.ImagePath) + SourceHash(m);
             string file = Path.Combine(chapDir, files[m.Name]);
             if (only == null && manifest.Chapters.TryGetValue(m.Name, out var old) && old.Hash == hash && old.File == files[m.Name] && File.Exists(file))
             {

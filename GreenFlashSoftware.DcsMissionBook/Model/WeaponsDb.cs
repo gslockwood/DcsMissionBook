@@ -58,7 +58,10 @@ public sealed class WeaponsDb
         _byClsid.TryGetValue(clsid, out var i) ? (i.Weapon ?? i.Name ?? clsid) : clsid;
 
     /// <summary>"4 x AGM-65E, 2 x AIM-9L, AN/ASQ-228 ..." -- the same weapon on several pylons is added up (pylon order).</summary>
-    public string Summary(LoadoutEntry l)
+    public string Summary(LoadoutEntry l) => string.Join(", ", SummaryLines(l));
+
+    /// <summary>2026-12-12: the same, one entry per weapon ("4 x AGM-65E") -- the book shows one per line.</summary>
+    public IEnumerable<string> SummaryLines(LoadoutEntry l)
     {
         var totals = new List<(string Label, int Count)>();
         foreach (var p in l.Pylons)
@@ -68,7 +71,7 @@ public sealed class WeaponsDb
             int at = totals.FindIndex(t => t.Label == label);
             if (at < 0) totals.Add((label, n)); else totals[at] = (label, totals[at].Count + n);
         }
-        return string.Join(", ", totals.Select(t => t.Count > 1 ? $"{t.Count} x {t.Label}" : t.Label));
+        return totals.Select(t => t.Count > 1 ? $"{t.Count} x {t.Label}" : t.Label);
     }
 
     /// <summary>"Pylon 2: LAU-115 with 2 x LAU-127 - 2 x AIM-9X ..." -- DCS's full name per pylon (the tooltip).</summary>

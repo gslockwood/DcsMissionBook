@@ -14,7 +14,7 @@
     <AssemblyName>DcsMissionBook</AssemblyName>
     <Company>GreenFlashSoftware</Company>
     <Product>DCS Mission Book</Product>
-    <Version>1.4.1</Version>
+    <Version>1.5.0</Version>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <ApplicationIcon>MissionBook.ico</ApplicationIcon> <!-- 2026-12-09: the exe / taskbar / window icon -->
     <Copyright>© 2026 GreenFlashSoftware</Copyright>
@@ -70,6 +70,12 @@
     <Message Importance="high" Text="DcsMissionBook: publishing self-contained + framework-dependent to ..\publish\" />
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish" Properties="Configuration=Release;_MbPublish=self" />
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish" Properties="Configuration=Release;_MbPublish=fdd" />
+    <!-- 2026-12-12 (George): the SMALL (framework-dependent) exe goes to the apps folder on every Release build,
+         Visual Studio or BuildRelease.bat. Fails if that copy is running (close it first). -->
+    <PropertyGroup><AppsDest>$(USERPROFILE)\Saved Games\DCS\GreenFlashSoftware\Apps\</AppsDest></PropertyGroup>
+    <MakeDir Directories="$(AppsDest)" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\publish\framework-dependent\DcsMissionBook.exe" DestinationFolder="$(AppsDest)" />
+    <Message Importance="high" Text="==== COPIED: $(AppsDest)DcsMissionBook.exe" />
   </Target>
 
 </Project>

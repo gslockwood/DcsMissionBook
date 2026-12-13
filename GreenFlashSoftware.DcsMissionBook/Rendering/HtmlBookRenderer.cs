@@ -76,7 +76,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
         .small { color:var(--grey); font-size:12px; }
         .zoom { position:relative; overflow:hidden; border:1px solid var(--line); }
         .zin { position:relative; transform-origin:0 0; transition:transform .12s; }
-        .zoom { cursor:zoom-in; user-select:none; } .zoom.zoomed { cursor:grab; } .zoom.dragging { cursor:grabbing; }
+        /* 2026-12-12 (George): a SMALL arrow over the maps (15x20 px, drawn here -- Windows' own crosshair / magnifier /
+           hand follow the system cursor size and were big, hiding the markers); the grabbing hand only while dragging */
+        .zoom, .zoom.zoomed { cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='20' viewBox='0 0 12 16'%3E%3Cpath d='M1 1v12l3-3 2.5 5 1.6-.8L5.6 9.5H10z' fill='%23000' stroke='%23fff' stroke-width='1'/%3E%3C/svg%3E") 1 1, default; user-select:none; } .zoom.dragging { cursor:grabbing; }
         .mk { position:absolute; width:0; height:0; transform-origin:0 0; }
         .mk i { position:absolute; left:-5px; top:-5px; width:10px; height:10px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 2px #000; }
         .mk.t i { left:-7px; top:-7px; width:14px; height:14px; border-radius:0; transform:rotate(45deg); background:var(--sand); border-color:var(--navy); }
@@ -103,6 +105,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
         .c-steel { background:var(--steel); } .c-grey { background:var(--grey); } .c-navy { background:var(--navy); }
         .c-quiet { background:var(--quiet); color:#1D232B; }
         .nolab .mk span { display:none; }
+        .mk span.hv { display:none; white-space:pre; width:max-content; line-height:1.3; } /* 2026-12-12: a target's name -- on hover
+           only; pre + max-content: breaks only where the text does (its marker is 0 px wide, so it would wrap every word) */
+        .mk:hover { z-index:20; } .mk:hover span.hv, .nolab .mk:hover span.hv { display:block; }
         .zoombar { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--grey); margin-top:4px; }
         .zoombar input { flex:1; }
         /* 2026-12-09 (George): the sheet GROWS with the window (up to 1680 px), and the side columns keep a sensible
@@ -125,7 +130,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
     // 6: the mission map -- routes, zones and threat rings over the overview, a route / threat table
     // 7: the "briefing folder" look -- a manila sheet on a dark desk, EXERCISE bands, each section a panel
     // 8: the look lives in ONE shared book.css (+ book.js) beside the book; pages only link it
-    public int Version => 8;
+    public int Version => 15; // 2026-12-12: 15 = the site figures zoom // 2026-12-12: 9 = weapons one per line, 10/11/12 = map targets: name on hover only (a new number rewrites every chapter)
 
     /// <summary>2026-12-09 (George): the whole look -- screen, then the print / PDF rules -- written ONCE as book.css next to
     /// the book (BookBuilder); every page links it. Changing the look = this file, no chapter rebuild.</summary>
@@ -285,10 +290,11 @@ public sealed class HtmlBookRenderer : IBookRenderer
         for (int i = 0; i < m.Slots.Count; i++)
         {
             var lo = i < m.SlotLoadouts.Count ? m.SlotLoadouts[i] : null;
-            string weapons = lo == null || Weapons == null ? "" : Weapons.Summary(lo);
+            // 2026-12-12: one weapon per line (DCS's names contain commas: "JDAM, 2000lb")
+            string weapons = lo == null || Weapons == null ? "" : string.Join("<br>", Weapons.SummaryLines(lo).Select(E));
             string tip = lo == null || Weapons == null ? "" : string.Join("\n", Weapons.PylonLines(lo));
             sb.Append("<tr").Append(tip.Length > 0 ? " title='" + E(tip) + "'" : "").Append("><td>").Append(E(m.Slots[i]))
-              .Append("</td><td>").Append(E(lo?.Aircraft ?? "")).Append("</td><td>").Append(E(weapons)).Append("</td></tr>");
+              .Append("</td><td>").Append(E(lo?.Aircraft ?? "")).Append("</td><td>").Append(weapons).Append("</td></tr>"); // (already encoded)
         }
         sb.Append("</table></section>");
 
@@ -314,7 +320,11 @@ public sealed class HtmlBookRenderer : IBookRenderer
                               MarkerKind.End => "e", MarkerKind.Feature => "f", MarkerKind.Aaa => "a", _ => "n",
                           })
                           .Append("' style='left:").Append((pm.X * 100).ToString("0.###", inv)).Append("%;top:").Append((pm.Y * 100).ToString("0.###", inv))
-                          .Append("%'><i></i><span>").Append(E(pm.Marker.Label)).Append("</span></div>");
+                          // 2026-12-12 (George): a TARGET shows no label on the map -- its name pops up on hover, on lines (a
+                          // page element, not the browser's tooltip: that one failed on a zoomed map); the others keep labels
+                          .Append("%'><i></i>").Append(pm.Marker.Kind == MarkerKind.Target
+                              ? "<span class='hv'>" + E(HoverText(pm.Marker.Label)) + "</span>"
+                              : "<span>" + E(pm.Marker.Label) + "</span>").Append("</div>");
                     sb.Append("</div></div><div class='zoombar'>Zoom <input type='range' min='1' max='4' step='0.25' value='1' oninput='mbZoom(this)'>")
                       .Append("<span class='zt'>1x &mdash; ").Append(ov.WidthKm.ToString("0", inv)).Append(" km across</span>")
                       .Append("<label><input type='checkbox' checked onchange='mbLabels(this)'> Labels</label></div>")
@@ -362,9 +372,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
             {
                 i++;
                 if (!imagePaths.TryGetValue(s, out var img)) continue;
-                sb.Append("<div class='fig").Append(i % 2 == 0 ? " flip" : "").Append("'><div class='img'><img src='").Append(E(img))
-                  .Append("'><div class='cap'><b>Figure ").Append(i).Append("</b> &mdash; ").Append(E(s.Name))
-                  .Append(". ").Append((2 * s.RadiusKm).ToString("0.#", inv)).Append(" km across, north up. Red ring: site centre.</div></div>")
+                // 2026-12-12 (George): the figure zooms / pans like the overview map (wheel, click, right-click, drag)
+                sb.Append("<div class='fig").Append(i % 2 == 0 ? " flip" : "").Append("'><div class='img'><div class='ovw' data-km='")
+                  .Append((2 * s.RadiusKm).ToString("0.#", inv)).Append("'><div class='zoom'><div class='zin'><img src='").Append(E(img))
+                  .Append("'></div></div><div class='cap'><b>Figure ").Append(i).Append("</b> &mdash; ").Append(E(s.Name))
+                  .Append(". <span class='zt'>").Append((2 * s.RadiusKm).ToString("0.#", inv)).Append(" km across</span>, north up. Red ring: site centre. ")
+                  .Append("Wheel or click to zoom, right-click out, drag to move.</div></div></div>")
                   .Append("<div><div class='kick'>FIGURE ").Append(i).Append("</div><h3>").Append(E(s.Name)).Append("</h3><table>");
                 RowHtml(sb, "Position", Pos(s.Lat, s.Lon));
                 Row(sb, "What", s.Label); Row(sb, "Radius", $"{s.RadiusKm.ToString("0.#", inv)} km");
@@ -525,7 +538,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
         sb.Append("<header class='top'>DYNAMICTHEATRE &bull; INTEL UPDATE &bull; ").Append(E(intel.Written)).Append("</header><main>");
         sb.Append("<div class='kick'>INTEL UPDATE</div><h2>").Append(E(intel.Mission)).Append("</h2>");
         sb.Append("<div class='fig'><div class='img'>");
-        if (siteImagePath != null) sb.Append("<img src='").Append(E(siteImagePath)).Append("'>");
+        if (siteImagePath != null) // 2026-12-12 (George): zooms / pans like the maps
+            sb.Append("<div class='ovw'><div class='zoom'><div class='zin'><img src='").Append(E(siteImagePath))
+              .Append("'></div></div><div class='cap'><span class='zt'></span> Wheel or click to zoom, right-click out, drag to move.</div></div>");
         sb.Append("</div><div><div class='card'><b class='t'>TODAY</b><table>");
         if (intel.Site != null) Row(sb, "Site", intel.Site.Name);
         Row(sb, "Site is", intel.SitePick);
@@ -650,7 +665,8 @@ public sealed class HtmlBookRenderer : IBookRenderer
           box.querySelectorAll('.mk').forEach(function(m){m.style.transform='scale('+(1/s.z)+')';});
           v.classList.toggle('zoomed',s.z>1);
           var r=box.querySelector('input[type=range]');if(r)r.value=s.z;
-          box.querySelector('.zt').textContent=(Math.round(s.z*100)/100)+'x \u2014 '+Math.round(parseFloat(box.dataset.km)/s.z)+' km across';}
+          var t=box.querySelector('.zt'),km=parseFloat(box.dataset.km)/s.z;if(t)t.textContent=(Math.round(s.z*100)/100)+'x'+
+            (box.dataset.km?' \u2014 '+(km<10?Math.round(km*10)/10:Math.round(km))+' km across':'');}
         function mbSet(box,z,px,py){var s=mbState(box),v=box.querySelector('.zoom');z=Math.min(4,Math.max(1,z));
           if(px===undefined){px=v.clientWidth/2;py=v.clientHeight/2;}
           var cx=(px-s.x)/s.z,cy=(py-s.y)/s.z;s.x=px-cx*z;s.y=py-cy*z;s.z=z;mbApply(box);}
@@ -683,4 +699,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
           .Append("<link rel='stylesheet' href='").Append(root).Append("book.css'><script src='").Append(root)
           .Append("book.js'></script></head>").Append(bodyClass is null ? "<body>" : $"<body class='{bodyClass}'>");
     private static string E(string? s) => WebUtility.HtmlEncode(s ?? "");
+
+    /// <summary>2026-12-12: a marker's hover on lines: "12. 16-floor tower block (0.3 km from the centre)" ->
+    /// "12. 16-floor tower block" / "0.3 km from the centre".</summary>
+    private static string HoverText(string label)
+    {
+        int i = label.IndexOf(" (", StringComparison.Ordinal);
+        return i > 0 && label.EndsWith(')') ? label[..i] + "\n" + label[(i + 2)..^1] : label;
+    }
 }
