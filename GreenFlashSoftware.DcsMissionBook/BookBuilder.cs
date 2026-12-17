@@ -44,7 +44,8 @@ public sealed class BookBuilder
     /// with every place marked (AppSettings.MaxSiteMaps).</summary>
     public int MaxSiteMaps { get; set; } = 10;
 
-    private IEnumerable<SiteEntry> PictureSites(MissionEntry m) => m.PicturePerSite(MaxSiteMaps) ? m.Sites : Enumerable.Empty<SiteEntry>();
+    private IEnumerable<SiteEntry> PictureSites(MissionEntry m) => m.PicturePerSite(MaxSiteMaps) ? m.Sites
+        : m.AreaSite(MaxSiteMaps) is { } area ? new[] { area } : Enumerable.Empty<SiteEntry>(); // 2026-12-16: one area picture
 
     /// <summary>2026-12-09: writes book.css / book.js into the output folder (every page links them). Cheap; done by
     /// every build, so a look change reaches every page without rewriting any.</summary>
@@ -482,7 +483,7 @@ public sealed class BookBuilder
         catch (IOException) { /* being saved: counted as changed next time */ }
         var key = new
         {
-            m.Name, m.Type, m.Difficulty, m.Success, m.Slots, File = fileHash,
+            m.Name, m.Type, m.Difficulty, m.Slots, File = fileHash, // 2026-12-13: not Success -- a random scenario changes it each load (Yacht Rendezvous)
             Loadouts = m.SlotLoadouts.Select(l => l == null ? "" : string.Join(",", l.Pylons.Select(p => p.CLSID))),
             Weapons = m.SlotLoadouts.Select(l => l == null || Rendering.HtmlBookRenderer.Weapons == null ? "" : Rendering.HtmlBookRenderer.Weapons.Summary(l)),
         };

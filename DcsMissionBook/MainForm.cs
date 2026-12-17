@@ -13,42 +13,26 @@ namespace DcsMissionBook;
 /// picked -- built from the catalog, the campaign save and Threats.json. The result shows in the browser pane.
 /// 2026-12-08: it can run beside DCS -- the Data folder is watched and the Battlefield / Intel Update on screen is
 /// rebuilt when the Lua writes Threats.json (every 2 min, also mid-sortie) or the campaign save. "Follow DCS" switches
-/// the Intel Update to the mission being flown. (Code-only form: no designer file.)
+/// the Intel Update to the mission being flown.
+/// 2026-12-17: a designer form -- the menus, toolbar, banner, browser pane and status bar are in MainForm.Designer.cs.
 /// </summary>
-public sealed class MainForm : Form
+public partial class MainForm : Form
 {
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly EsriSatelliteImageService _images = new();
     private readonly EsriOverviewMapService _overview = new();
     private readonly BookBuilder _builder;
-    private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
-    private readonly ToolStripComboBox _missions = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = false, Width = 260 };
-    // 2026-12-08: which site the Intel Update shows ("Game's pick" or one candidate), live refresh
-    private readonly ToolStripComboBox _sites = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = false, Width = 220 };
     private string? _lastActive; // 2026-12-08: the mission DCS was flying at the last look (Follow DCS switches when it changes)
-    private readonly System.Windows.Forms.Timer _settle = new() { Interval = 1500 };
     private FileSystemWatcher? _watcher;
     private bool _catalogChanged; // 2026-12-08: DCS rewrote MissionCatalog.json -> reload it at the next settle tick
+    private bool _saveChanged;    // 2026-12-16 (George): DCS wrote the campaign save (a win, a landing) -> the book's Status updates
     private enum View { None, Book, Battlefield, Intel }
     private View _view = View.None;
-    private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
-    // 2026-12-08: progress + Cancel for the book build (no wait cursor; the toolbar is disabled meanwhile)
-    private readonly ToolStripProgressBar _progress = new() { Visible = false, AutoSize = false, Size = new Size(240, 16) };
-    private readonly ToolStripButton _cancel = new("Cancel") { Visible = false };
-    private ToolStrip? _bar;
     private CancellationTokenSource? _cts;
     private MissionCatalog? _catalog;
-    // 2026-12-12: the "book out of date" banner (amber, under the toolbar) -- with a button that builds the book
-    private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 46, BackColor = Color.FromArgb(0xC7, 0x7C, 0x02), Visible = false, Padding = new Padding(12, 6, 8, 6) };
-    private readonly Label _bannerText = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.White, AutoEllipsis = true,
-        Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
-    private readonly ToolTip _bannerTip = new() { AutoPopDelay = 30000 }; // 2026-12-12: the banner's full list (the line is short)
-    private readonly Button _bannerBuild = new() { Text = "Build / View now", Dock = DockStyle.Right, AutoSize = true, FlatStyle = FlatStyle.Flat,
-        BackColor = Color.White, ForeColor = Color.FromArgb(0x14, 0x23, 0x3A), Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
     // 2026-12-11: one catalog per map (Data\Catalogs\<Map>.json, the Lua writes it beside the live one) and one book per
     // map (OutputDir\<Map>\). _live = the live catalog (what DCS loaded last): the kneeboard always follows it.
     private MissionCatalog? _live;
-    private readonly ToolStripComboBox _map = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = false, Width = 130 };
     private bool _fillingMaps;
     private string DataDir => Path.GetDirectoryName(_settings.CatalogPath) ?? ".";
     private string CatalogsDir => Path.Combine(DataDir, "Catalogs");
@@ -93,9 +77,9 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
+        InitializeComponent(); // 2026-12-17: menus, toolbar, banner, browser pane, status bar (MainForm.Designer.cs)
         Text = "DCS Mission Book - " + (typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?"); // 2026-12-11: the csproj <Version>
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); // 2026-12-09: MissionBook.ico (the exe's icon)
-        Width = 1280; Height = 1400;
         _builder = new BookBuilder(new HtmlBookRenderer(), _images, _overview);
         _builder.MaxSiteMaps = HtmlBookRenderer.MaxSiteMaps = Math.Max(1, _settings.MaxSiteMaps); // 2026-12-12
         HtmlBookRenderer.Weapons = WeaponsDb.TryLoad(string.IsNullOrWhiteSpace(_settings.WeaponsPath)
@@ -106,91 +90,57 @@ public sealed class MainForm : Form
             _progress.Maximum = Math.Max(1, total);
             _progress.Value = Math.Min(done, _progress.Maximum);
         }));
+    }
 
-        // 2026-12-08: the toolbar, most used first -- the campaign (Battlefield) | one mission (pick it, its site, its Intel
-        // Update, its chapter) | the whole book. "Mission Book" updates the changed chapters, then opens the contents.
-        var bar = new ClickThroughToolStrip { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(6, 4, 6, 4), ImageScalingSize = new Size(16, 16) };
-        _bar = bar;
-        var field = new ToolStripButton("Battlefield") { ToolTipText = "Every mission: progress, what covers it, what to do first" };
-        var intel = new ToolStripButton("Intel Update") { ToolTipText = "The picked mission today: its site, targets left, threats, airfields" };
-        var one = new ToolStripButton("Chapter") { ToolTipText = "The picked mission's Mission Book chapter (rewritten from the catalog)" };
-        // 2026-12-11: no "Build Mission Book" toolbar button -- the Book menu has it (the button looked like a second, different build)
-        bar.Items.AddRange(new ToolStripItem[]
-        {
-            new ToolStripLabel("Map:"), _map, new ToolStripSeparator(), // 2026-12-11: one book per map
-            field,
-            new ToolStripSeparator(),
-            new ToolStripLabel("Mission:"), _missions, new ToolStripLabel("Site:"), _sites, intel, one,
-        });
-        // 2026-12-08: the menu -- File (catalog, output folder, exit), Tools (Preferences), Help (About)
-        var menu = new MenuStrip();
-        var fileMenu = new ToolStripMenuItem("&File");
-        fileMenu.DropDownItems.Add("&Load catalog...", null, (_, _) => PickCatalog());
-        fileMenu.DropDownItems.Add("&Books folder (one subfolder per map)...", null, (_, _) => PickOutput());
-        fileMenu.DropDownItems.Add("Open this map's book folder in &Explorer", null, (_, _) => OpenFolder(BookDir));
-        fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add("E&xit", null, (_, _) => Close());
-        var toolsMenu = new ToolStripMenuItem("&Tools");
-        toolsMenu.DropDownItems.Add("&Preferences...", null, async (_, _) => await ShowPreferencesAsync());
-        // 2026-12-08: Book -- update / open it, and the two ways to share it (one PDF; a .zip of the HTML book)
-        var bookMenu = new ToolStripMenuItem("&Book");
-        bookMenu.DropDownItems.Add("&Build / View Mission Book", null, async (_, _) => await BuildAsync(null)); // 2026-12-12: it builds what changed, then shows it
-        // 2026-12-13 (George): two books -- every mission, or the campaign's stages in order (read-only)
-        var missionsBook = new ToolStripMenuItem("&Missions book (every mission)") { Checked = true };
-        var campaignBook = new ToolStripMenuItem("&Campaign book (the stages, in order)");
-        missionsBook.Click += async (_, _) => await SwitchBookAsync(null, missionsBook, campaignBook);
-        // the map's campaigns (Theatre.lua's own + Campaigns\*), listed when the menu opens
-        campaignBook.DropDownItems.Add("(none)");
-        campaignBook.DropDownOpening += (_, _) =>
-        {
-            campaignBook.DropDownItems.Clear();
-            List<string> names;
-            try { names = _catalog is null ? new() : CampaignPlan.List(GslRoot.Find(), _catalog.Map); }
-            catch( Exception ex ) { names = new(); _status.Text = "Campaigns not read: " + ex.Message; }
-            if( names.Count == 0 ) campaignBook.DropDownItems.Add(new ToolStripMenuItem("(no campaign for this map)") { Enabled = false });
-            foreach( var n in names )
-            {
-                var item = new ToolStripMenuItem(n) { Checked = _campaignBook && n == _campaign };
-                item.Click += async (_, _) => await SwitchBookAsync(n, missionsBook, campaignBook);
-                campaignBook.DropDownItems.Add(item);
-            }
-        };
-        bookMenu.DropDownItems.Add(new ToolStripSeparator());
-        bookMenu.DropDownItems.Add(missionsBook);
-        bookMenu.DropDownItems.Add(campaignBook);
-        bookMenu.DropDownItems.Add(new ToolStripSeparator());
-        bookMenu.DropDownItems.Add("Export whole book as &PDF (plain)...", null, async (_, _) => await ExportPdfAsync(colour: false));
-        bookMenu.DropDownItems.Add("Export whole book as PDF (&colour, like the book)...", null, async (_, _) => await ExportPdfAsync(colour: true));
-        bookMenu.DropDownItems.Add("Export book as .&zip...", null, async (_, _) => await ExportZipAsync());
-        bookMenu.DropDownItems.Add(new ToolStripSeparator());
-        bookMenu.DropDownItems.Add("Issue the &Original (HTML + PDF)...", null, async (_, _) => await IssueOriginalAsync()); // 2026-12-13
-        var helpMenu = new ToolStripMenuItem("&Help");
-        helpMenu.DropDownItems.Add("&About DCS Mission Book", null, (_, _) => { using var f = new AboutForm(_settings); f.ShowDialog(this); });
-        menu.Items.AddRange(new ToolStripItem[] { fileMenu, bookMenu, toolsMenu, helpMenu });
-        MainMenuStrip = menu;
-        var strip = new StatusStrip();
-        strip.Items.Add(_status);
-        strip.Items.Add(_progress);
-        strip.Items.Add(_cancel);
-        _cancel.Click += (_, _) => _cts?.Cancel();
-        _banner.Controls.Add(_bannerText);
-        _banner.Controls.Add(_bannerBuild);
-        _bannerBuild.Click += async (_, _) => await BuildAsync(null);
-        Controls.Add(_web); Controls.Add(_banner); Controls.Add(bar); Controls.Add(strip); Controls.Add(menu); // (added last = docked topmost)
+    // ------------------------------------------------------------------ 2026-12-17: the designer's event handlers
+    // (were lambdas in the constructor; same calls)
 
-        one.Click += async (_, _) => await BuildAsync(_missions.SelectedItem as string);
-        intel.Click += async (_, _) => await BuildIntelAsync();
-        field.Click += async (_, _) => await BuildBattlefieldAsync();
-        _missions.SelectedIndexChanged += (_, _) => FillSites();
-        _map.SelectedIndexChanged += (_, _) => { if( !_fillingMaps && _map.SelectedItem is string mp ) ShowMap(mp); };
-        _settle.Tick += async (_, _) =>
+    private void menuFileLoadCatalog_Click(object? sender, EventArgs e) => PickCatalog();
+    private void menuFileBooksFolder_Click(object? sender, EventArgs e) => PickOutput();
+    private void menuFileOpenFolder_Click(object? sender, EventArgs e) => OpenFolder(BookDir);
+    private void menuFileExit_Click(object? sender, EventArgs e) => Close();
+    private async void menuToolsPreferences_Click(object? sender, EventArgs e) => await ShowPreferencesAsync();
+    private void menuToolsDcsSettings_Click(object? sender, EventArgs e) => ShowDcsSettings(); // 2026-12-16
+    private async void menuBookBuild_Click(object? sender, EventArgs e) => await BuildAsync(null); // 2026-12-12: builds what changed, then shows it
+    // 2026-12-13 (George): two books -- every mission, or the campaign's stages in order (read-only)
+    private async void menuBookMissions_Click(object? sender, EventArgs e) => await SwitchBookAsync(null, menuBookMissions, menuBookCampaign);
+    private async void menuBookPdfPlain_Click(object? sender, EventArgs e) => await ExportPdfAsync(colour: false);
+    private async void menuBookPdfColour_Click(object? sender, EventArgs e) => await ExportPdfAsync(colour: true);
+    private async void menuBookZip_Click(object? sender, EventArgs e) => await ExportZipAsync();
+    private async void menuBookIssue_Click(object? sender, EventArgs e) => await IssueOriginalAsync(); // 2026-12-13
+    private void menuHelpAbout_Click(object? sender, EventArgs e) { using var f = new AboutForm(_settings); f.ShowDialog(this); }
+    private void _cancel_Click(object? sender, EventArgs e) => _cts?.Cancel();
+    private async void _bannerBuild_Click(object? sender, EventArgs e) => await BuildAsync(null);
+    private async void buttonChapter_Click(object? sender, EventArgs e) => await BuildAsync(_missions.SelectedItem as string);
+    private async void buttonIntel_Click(object? sender, EventArgs e) => await BuildIntelAsync();
+    private async void buttonBattlefield_Click(object? sender, EventArgs e) => await BuildBattlefieldAsync();
+    private void _missions_SelectedIndexChanged(object? sender, EventArgs e) => FillSites();
+    private void _map_SelectedIndexChanged(object? sender, EventArgs e) { if( !_fillingMaps && _map.SelectedItem is string mp ) ShowMap(mp); }
+    private void MainForm_Shown(object? sender, EventArgs e) => StartUp();
+    private void MainForm_FormClosed(object? sender, FormClosedEventArgs e) { _watcher?.Dispose(); _settle.Dispose(); _images.Dispose(); _overview.Dispose(); }
+
+    /// <summary>The map's campaigns (Theatre.lua's own + Campaigns\*), listed when the Campaign book menu opens.</summary>
+    private void menuBookCampaign_DropDownOpening(object? sender, EventArgs e)
+    {
+        menuBookCampaign.DropDownItems.Clear();
+        List<string> names;
+        try { names = _catalog is null ? new() : CampaignPlan.List(GslRoot.Find(), _catalog.Map); }
+        catch( Exception ex ) { names = new(); _status.Text = "Campaigns not read: " + ex.Message; }
+        if( names.Count == 0 ) menuBookCampaign.DropDownItems.Add(new ToolStripMenuItem("(no campaign for this map)") { Enabled = false });
+        foreach( var n in names )
         {
-            _settle.Stop();
-            if( _catalogChanged && _cts is null ) { _catalogChanged = false; LiveCatalogChanged(); }
-            await RefreshAsync();
-        };
-        Shown += (_, _) => StartUp();
-        FormClosed += (_, _) => { _watcher?.Dispose(); _settle.Dispose(); _images.Dispose(); _overview.Dispose(); };
+            var item = new ToolStripMenuItem(n) { Checked = _campaignBook && n == _campaign };
+            item.Click += async (_, _) => await SwitchBookAsync(n, menuBookMissions, menuBookCampaign);
+            menuBookCampaign.DropDownItems.Add(item);
+        }
+    }
+
+    private async void _settle_Tick(object? sender, EventArgs e)
+    {
+        _settle.Stop();
+        if( _catalogChanged && _cts is null ) { _catalogChanged = false; _saveChanged = false; LiveCatalogChanged(); } // (that also updates the book)
+        else if( _saveChanged && _cts is null ) { _saveChanged = false; _ = AutoUpdateBookAsync(); } // 2026-12-16: only the chapters whose Status changed
+        await RefreshAsync();
     }
 
     private void PickCatalog()
@@ -337,6 +287,36 @@ public sealed class MainForm : Form
         await BuildAsync(null); // builds what changed (all of it, the first time), then shows it
     }
 
+    /// <summary>2026-12-16 (George): the DCS SETTINGS the Lua reads at mission load (CSG_Bootstrap: DT_SETTINGS) --
+    /// Saved Games\DCS\GreenFlashSoftware\Settings.json. Pre-mission: they apply from the next mission load. A box left
+    /// grey (not set) keeps Theatre.lua's value.</summary>
+    private void ShowDcsSettings()
+    {
+        string file = Path.Combine(GslRoot.GreenFlashDir, "Settings.json");
+        var cur = new Dictionary<string, JsonElement>();
+        try { if( File.Exists(file) ) cur = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(file)) ?? new(); }
+        catch( Exception ) { /* unreadable: start from defaults */ }
+        // 2026-12-17 (George): the land base -- our side's airfields when the catalog was written; kept in NextFlight.json
+        var nf = ReadNextFlightFields();
+        string lb0 = nf.TryGetValue("LandBase", out var lbv) && lbv is JsonElement lbe && lbe.ValueKind == JsonValueKind.String
+            ? lbe.GetString() ?? "" : "";
+        var bases = (_catalog?.Airbases ?? new())
+            .Where(ab => string.Equals(ab.Side, _settings.PlayerSide, StringComparison.OrdinalIgnoreCase)).Select(ab => ab.Name);
+        using var dlg = new DcsSettingsForm(cur, bases, lb0); // 2026-12-17: a designer form (was built here in code)
+        if( dlg.ShowDialog(this) != DialogResult.OK ) return;
+        try
+        {
+            Directory.CreateDirectory(GslRoot.GreenFlashDir);
+            File.WriteAllText(file, JsonSerializer.Serialize(dlg.SettingsValues(), new JsonSerializerOptions { WriteIndented = true }));
+            var nf2 = ReadNextFlightFields(); // the land base (NextFlight.json, read at your next slot pick)
+            if( dlg.LandBase.Length > 0 ) { nf2["LandBase"] = dlg.LandBase; nf2["LandBaseMap"] = _catalog?.Map ?? ""; }
+            else { nf2.Remove("LandBase"); nf2.Remove("LandBaseMap"); }
+            WriteNextFlightFields(nf2);
+            _status.Text = "DCS settings saved -- they apply from the next mission load.";
+        }
+        catch( Exception ex ) { MessageBox.Show(this, ex.Message, "DCS settings not saved", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
     /// <summary>2026-12-13: the campaign save of the catalog's map / campaign / mode -> the chapters' Status panels.</summary>
     private void SetProgress()
     {
@@ -396,17 +376,6 @@ public sealed class MainForm : Form
         _settings.Map = map;
         _settings.Save();
         LoadCatalog(path, quiet: false);
-    }
-
-    /// <summary>2026-12-11: a ToolStrip that acts on the FIRST click even when the window is not active. WinForms' own
-    /// only activates the window then, so a toolbar button seemed to do nothing right after leaving DCS.</summary>
-    private sealed class ClickThroughToolStrip : ToolStrip
-    {
-        protected override void WndProc(ref Message m)
-        {
-            base.WndProc(ref m);
-            if( m.Msg == 0x21 && m.Result == (IntPtr)2 ) m.Result = (IntPtr)1; // WM_MOUSEACTIVATE: ACTIVATEANDEAT -> ACTIVATE
-        }
     }
 
     /// <summary>2026-12-12: the amber banner -- no book yet, a book from an older Mission Book, or a book OUT OF DATE
@@ -585,6 +554,8 @@ public sealed class MainForm : Form
             if( e.Name is null ) return;
             bool catalog = e.Name.Equals(Path.GetFileName(_settings.CatalogPath), StringComparison.OrdinalIgnoreCase);
             if( catalog ) _catalogChanged = true; // DCS exported a new catalog (session start)
+            if( e.Name.StartsWith("Saves", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("Persistence_", StringComparison.OrdinalIgnoreCase) )
+                _saveChanged = true; // 2026-12-16: a win / landing saved -> the chapters' Status
             if( catalog || e.Name.Equals("Threats.json", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("Persistence_", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("Saves", StringComparison.OrdinalIgnoreCase) )
             { _settle.Stop(); _settle.Start(); } // one reload / rebuild after the writes settle
         };
@@ -805,6 +776,27 @@ public sealed class MainForm : Form
     /// PlayerMissions when the player takes a slot (used once: it writes "Used").</summary>
     private static string NextFlightFile => Path.Combine(GslRoot.GreenFlashDir, "NextFlight.json");
 
+    /// <summary>2026-12-17: NextFlight.json as name -> value (empty if none / unreadable), so the mission choice (Map,
+    /// Mission, Slot, Chosen, Used) and the land base (LandBase, LandBaseMap) each keep the other's fields.</summary>
+    private static Dictionary<string, object?> ReadNextFlightFields()
+    {
+        try
+        {
+            if( !File.Exists(NextFlightFile) ) return new();
+            var d = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(NextFlightFile)) ?? new();
+            return d.ToDictionary(kv => kv.Key, kv => (object?)kv.Value);
+        }
+        catch( Exception ) { return new(); }
+    }
+
+    /// <summary>2026-12-17: writes NextFlight.json (deleted when nothing is left in it).</summary>
+    private static void WriteNextFlightFields(Dictionary<string, object?> d)
+    {
+        Directory.CreateDirectory(GslRoot.GreenFlashDir);
+        if( d.Count == 0 ) { if( File.Exists(NextFlightFile) ) File.Delete(NextFlightFile); return; }
+        File.WriteAllText(NextFlightFile, JsonSerializer.Serialize(d, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
     private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
@@ -812,18 +804,19 @@ public sealed class MainForm : Form
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             string mission = doc.RootElement.TryGetProperty("Mission", out var mm) ? mm.GetString() ?? "" : "";
             string slot = doc.RootElement.TryGetProperty("Slot", out var ss) ? ss.GetString() ?? "" : "";
-            Directory.CreateDirectory(GslRoot.GreenFlashDir);
+            var d = ReadNextFlightFields(); // 2026-12-17: the land base stays whatever happens to the mission choice
+            foreach( var k in new[] { "Map", "Mission", "Slot", "Chosen", "Used" } ) d.Remove(k);
             if( mission.Length == 0 )
-            {
-                if( File.Exists(NextFlightFile) ) File.Delete(NextFlightFile);
                 _status.Text = "Next flight: no choice (DCS picks as usual).";
-            }
             else
             {
-                var choice = new { Map = _catalog?.Map ?? "", Mission = mission, Slot = slot, Chosen = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") };
-                File.WriteAllText(NextFlightFile, JsonSerializer.Serialize(choice, new JsonSerializerOptions { WriteIndented = true }));
+                d["Map"] = _catalog?.Map ?? "";
+                d["Mission"] = mission;
+                d["Slot"] = slot;
+                d["Chosen"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 _status.Text = $"Next flight: {mission} -- {slot} (DCS uses it for your next slot).";
             }
+            WriteNextFlightFields(d);
             _ = ShowNextFlightAsync();
         }
         catch( Exception ex ) { _status.Text = "Next flight not saved: " + ex.Message; }
@@ -857,5 +850,17 @@ public sealed class MainForm : Form
     {
         await InitWebAsync();
         _web.CoreWebView2.Navigate(new Uri(file).AbsoluteUri);
+    }
+}
+
+/// <summary>2026-12-11: a ToolStrip that acts on the FIRST click even when the window is not active. WinForms' own
+/// only activates the window then, so a toolbar button seemed to do nothing right after leaving DCS.
+/// 2026-12-17: at namespace level (was nested in MainForm, private) so the designer can host it.</summary>
+internal sealed class ClickThroughToolStrip : ToolStrip
+{
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if( m.Msg == 0x21 && m.Result == (IntPtr)2 ) m.Result = (IntPtr)1; // WM_MOUSEACTIVATE: ACTIVATEANDEAT -> ACTIVATE
     }
 }

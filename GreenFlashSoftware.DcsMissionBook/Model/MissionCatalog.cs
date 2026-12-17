@@ -23,6 +23,9 @@ public sealed class MissionCatalog
     /// <summary>2026-12-13 (George): the campaign plan (Conquest.Plan): stages in order, their steps in order. Older
     /// catalogs / no campaign: empty.</summary>
     public List<CampaignStage> Stages { get; set; } = new();
+    /// <summary>2026-12-17 (George): every airfield with fighter parking and its side when the catalog was written -- the
+    /// land-base pick (DCS Settings). Older catalogs: empty.</summary>
+    public List<AirbaseEntry> Airbases { get; set; } = new();
     /// <summary>2026-12-13: the Campaign book -- where its progress comes from ("Campaign play, saved ..." / "not played yet").</summary>
     [JsonIgnore] public string ProgressFrom { get; set; } = "";
 
@@ -202,6 +205,23 @@ public sealed class MissionEntry
     /// <summary>2026-12-12: the book's rule -- a satellite picture per site only for a FEW sites. An "Area" mission (a sea
     /// area, a harbour) or more than maxSiteMaps sites: the map marks every place instead.</summary>
     public bool PicturePerSite(int maxSiteMaps) => Places != "Area" && Sites.Count <= maxSiteMaps;
+
+    /// <summary>2026-12-16 (George): ONE satellite picture of the whole area when a mission has too many sites for one each
+    /// (a High-Rise city: dozens of tower blocks) -- centred on them, wide enough for all (1-8 km radius). Null: not needed.</summary>
+    public SiteEntry? AreaSite(int maxSiteMaps)
+    {
+        if (Places == "Area" || Sites.Count <= maxSiteMaps) return null;
+        if (_area != null) return _area;
+        double lat = Sites.Average(s => s.Lat), lon = Sites.Average(s => s.Lon);
+        double kmLat = 111.32, kmLon = 111.32 * Math.Cos(lat * Math.PI / 180);
+        double km = Sites.Max(s => Math.Sqrt(Math.Pow((s.Lat - lat) * kmLat, 2) + Math.Pow((s.Lon - lon) * kmLon, 2))) + 0.3;
+        _area = new SiteEntry { Name = $"the area of all {Sites.Count} places", Lat = lat, Lon = lon, RadiusKm = Math.Clamp(km, 1, 8),
+            Label = $"all {Sites.Count} possible places" };
+        return _area;
+    }
+    /// <summary>The area picture's site once AreaSite made it (the renderer looks it up).</summary>
+    public SiteEntry? AreaSiteMade => _area;
+    private SiteEntry? _area;
     public AgentInfo? Agent { get; set; }
     /// <summary>2026-12-09: what the briefing map draws beyond the sites -- routes, zones, threat rings (null = none).</summary>
     public MissionMap? Map { get; set; }
@@ -322,4 +342,11 @@ public sealed class LoadoutPylon
 {
     public int Pylon { get; set; }
     public string CLSID { get; set; } = "";
+}
+
+/// <summary>2026-12-17: an airfield of the catalog's map and whose it was ("blue" / "red").</summary>
+public sealed class AirbaseEntry
+{
+    public string Name { get; set; } = "";
+    public string Side { get; set; } = "";
 }

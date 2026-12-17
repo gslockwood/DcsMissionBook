@@ -48,7 +48,8 @@ public sealed class HtmlBookRenderer : IBookRenderer
     private sealed record PlaceRow(SiteEntry Site, string State, string When, string Pilot);
     private static List<PlaceRow>? PlaceRows(MissionEntry m)
     {
-        if (Progress == null || !m.Repeats || m.Sites.Count < 2) return null; // (a stage / a site picked once: one win completes it)
+        // (a stage / a site picked once: one win completes it; 2026-12-16: the CAMPAIGN book counts every stage step once)
+        if (Progress == null || CampaignBook || !m.Repeats || m.Sites.Count < 2) return null;
         var ms = Progress.Milestones.GetValueOrDefault(m.Name) ?? new();
         var picks = Progress.PicksDone.GetValueOrDefault(m.Name) ?? new();
         string current = Progress.Sites.GetValueOrDefault(m.Name)?.PickKey ?? "";
@@ -248,7 +249,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
     // 6: the mission map -- routes, zones and threat rings over the overview, a route / threat table
     // 7: the "briefing folder" look -- a manila sheet on a dark desk, EXERCISE bands, each section a panel
     // 8: the look lives in ONE shared book.css (+ book.js) beside the book; pages only link it
-    public int Version => 20; // 2026-12-13: 20 = Campaign book (2.0.0)
+    public int Version => 21; // 2026-12-16: 21 = one area picture for many-site missions, 20 = Campaign book (2.0.0)
     // (was) 19; // 2026-12-13: 19 = no "fly next" on a completed mission, 18 = Status per place + MISSION COMPLETE, 17 = Status panel (milestones)
     // (was) 16; // 2026-12-12: 16 = slot radio buttons (fly next), 15 = the site figures zoom // 2026-12-12: 9 = weapons one per line, 10/11/12 = map targets: name on hover only (a new number rewrites every chapter)
 
@@ -545,6 +546,14 @@ public sealed class HtmlBookRenderer : IBookRenderer
                 if (!string.IsNullOrWhiteSpace(s.Notes)) sb.Append("<div class='note'><b>Analyst notes</b><br>").Append(E(s.Notes)).Append("</div>");
                 sb.Append("</div></div>");
             }
+            // 2026-12-16 (George): too many sites for a picture each (a High-Rise city) -> ONE picture of the whole area
+            if (m.AreaSiteMade is { } area && imagePaths.TryGetValue(area, out var areaImg))
+                sb.Append("<div class='fig'><div class='img'><div class='ovw' data-km='").Append((2 * area.RadiusKm).ToString("0.#", inv))
+                  .Append("'><div class='zoom'><div class='zin'><img src='").Append(E(areaImg)).Append("'></div></div><div class='cap'><b>Figure</b> &mdash; ")
+                  .Append(E(area.Name)).Append(". <span class='zt'>").Append((2 * area.RadiusKm).ToString("0.#", inv))
+                  .Append(" km across</span>, north up. Red ring: the centre of the places. Wheel or click to zoom, right-click out, drag to move.</div></div></div>")
+                  .Append("<div><div class='kick'>THE AREA</div><h3>").Append(E(m.Sites.Count.ToString(inv))).Append(" possible places</h3><p class='small'>")
+                  .Append("Too many to show one by one: the target-area map above marks each (hover for its name). The one picked is named in the briefing.</p></div></div>");
             sb.Append("</section>");
         }
         if (!string.IsNullOrWhiteSpace(m.Book?.Notes))
