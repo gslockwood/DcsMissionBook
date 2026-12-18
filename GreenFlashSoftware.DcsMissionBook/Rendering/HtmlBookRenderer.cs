@@ -249,7 +249,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
     // 6: the mission map -- routes, zones and threat rings over the overview, a route / threat table
     // 7: the "briefing folder" look -- a manila sheet on a dark desk, EXERCISE bands, each section a panel
     // 8: the look lives in ONE shared book.css (+ book.js) beside the book; pages only link it
-    public int Version => 21; // 2026-12-16: 21 = one area picture for many-site missions, 20 = Campaign book (2.0.0)
+    public int Version => 22; // 2026-12-17: 22 = "Loadout" (not "Slot") in the Slots table; 2026-12-16: 21 = one area picture for many-site missions, 20 = Campaign book (2.0.0)
     // (was) 19; // 2026-12-13: 19 = no "fly next" on a completed mission, 18 = Status per place + MISSION COMPLETE, 17 = Status panel (milestones)
     // (was) 16; // 2026-12-12: 16 = slot radio buttons (fly next), 15 = the site figures zoom // 2026-12-12: 9 = weapons one per line, 10/11/12 = map targets: name on hover only (a new number rewrites every chapter)
 
@@ -442,7 +442,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
 
         // 2026-12-12: each slot's aircraft and weapons (the catalog's Loadouts + Weapons.json); hover = pylon by pylon
         // 2026-12-12 (George): a radio button per slot = "fly this next" (the app writes NextFlight.json; DCS uses it once)
-        sb.Append("<section class='panel'><h3>Slots</h3><table><tr>" + (NoFly ? "" : "<th class='fly'>Fly</th>") + "<th>Slot</th><th>Aircraft</th><th>Weapons</th></tr>");
+        sb.Append("<section class='panel'><h3>Loadouts</h3><table><tr>" + (NoFly ? "" : "<th class='fly'>Fly</th>") + "<th>Loadout</th><th>Aircraft</th><th>Weapons</th></tr>");
         bool complete = StatusOf(m).complete; // 2026-12-13 (George): a mission completely done -- no "fly this next"
         for (int i = 0; i < m.Slots.Count; i++)
         {
@@ -456,8 +456,8 @@ public sealed class HtmlBookRenderer : IBookRenderer
         }
         sb.Append(NoFly ? "</table></section>" : complete
             ? "</table><div class='fly small'>Mission complete -- it is not offered any more.</div></section>"
-            : "</table><div class='fly small'>Pick a slot to fly this mission next: DCS chooses it (and that loadout) " +
-              "for your next slot, once. <span class='flynow'></span> <a href='#' onclick='mbFly(null);return false'>Clear the choice</a></div></section>");
+            : "</table><div class='fly small'>Pick a loadout to fly this mission next: DCS uses it " +
+              "for your next flight, once. <span class='flynow'></span> <a href='#' onclick='mbFly(null);return false'>Clear the choice</a></div></section>");
 
         if (m.Sites.Count > 0)
         {

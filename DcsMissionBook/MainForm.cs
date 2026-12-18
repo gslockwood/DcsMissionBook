@@ -196,14 +196,26 @@ public partial class MainForm : Form
             // 2026-12-11: a catalog for ANOTHER map: the page shown belongs to the old map -- replaced by a note
             if( oldMap != null && !string.Equals(oldMap, _catalog.Map, StringComparison.OrdinalIgnoreCase) && _view != View.None )
             {
-                try
+                // 2026-12-18 (George): that map's OWN book when it was built (the banner says if it is out of date) -- the note
+                // only when there is none yet
+                string master = Path.Combine(BookDir, BookBuilder.MasterName + ".html");
+                if( File.Exists(master) )
                 {
-                    _web.NavigateToString($"<html><body style='font-family:Segoe UI;margin:40px;color:#14233A'><h2>{_catalog.Map} " +
-                        $"({_catalog.Missions.Count} missions)</h2><p>The page shown before was for {oldMap}.</p><p><b>Book &rarr; Build / View " +
-                        $"Mission Book</b> builds or updates the {_catalog.Map} book (in its own folder: {BookDir}).</p></body></html>");
+                    _ = ShowAsync(master);
+                    _view = View.Book;
                 }
-                catch( InvalidOperationException ) { /* browser not ready: the status bar says it */ }
-                _view = View.None;
+                else
+                {
+                    try
+                    {
+                        _web.NavigateToString($"<html><body style='font-family:Segoe UI;margin:40px;color:#14233A'><h2>{_catalog.Map} " +
+                            $"({_catalog.Missions.Count} missions)</h2><p>No {_catalog.Map} book has been built yet (the page shown " +
+                            $"before was for {oldMap}).</p><p><b>Book &rarr; Build / View Mission Book</b> builds it (in its own folder: " +
+                            $"{BookDir}).</p></body></html>");
+                    }
+                    catch( InvalidOperationException ) { /* browser not ready: the status bar says it */ }
+                    _view = View.None;
+                }
             }
             _missions.Items.Clear();
             foreach( var m in _catalog.Missions ) _missions.Items.Add(m.Name);
@@ -302,7 +314,12 @@ public partial class MainForm : Form
             ? lbe.GetString() ?? "" : "";
         var bases = (_catalog?.Airbases ?? new())
             .Where(ab => string.Equals(ab.Side, _settings.PlayerSide, StringComparison.OrdinalIgnoreCase)).Select(ab => ab.Name);
-        using var dlg = new DcsSettingsForm(cur, bases, lb0); // 2026-12-17: a designer form (was built here in code)
+        string st0 = nf.TryGetValue("Start", out var stv) && stv is JsonElement ste && ste.ValueKind == JsonValueKind.String
+            ? ste.GetString() ?? "Land" : "Land"; // 2026-12-18: the start (no Universal slots in the .miz)
+        string NfText(string nfKey, string nfDefault) => nf.TryGetValue(nfKey, out var nfVal) && nfVal is JsonElement nfEl
+            && nfEl.ValueKind == JsonValueKind.String ? nfEl.GetString() ?? nfDefault : nfDefault;
+        using var dlg = new DcsSettingsForm(cur, bases, lb0, st0, ReadUniversalAircraft(), NfText("Side", "blue"),
+            NfText("Aircraft", "FA-18C_hornet")); // 2026-12-17: a designer form; 2026-12-18: + the aircraft
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
         try
         {
@@ -311,10 +328,40 @@ public partial class MainForm : Form
             var nf2 = ReadNextFlightFields(); // the land base (NextFlight.json, read at your next slot pick)
             if( dlg.LandBase.Length > 0 ) { nf2["LandBase"] = dlg.LandBase; nf2["LandBaseMap"] = _catalog?.Map ?? ""; }
             else { nf2.Remove("LandBase"); nf2.Remove("LandBaseMap"); }
+            nf2["Start"] = dlg.Start; // 2026-12-18: "Land" | "Carrier" (the Lua's direct spawn)
+            nf2["Side"] = dlg.Side; // 2026-12-18: the aircraft (accumulatedTemplates.json <Side>.Clients.<Aircraft>)
+            nf2["Aircraft"] = dlg.Aircraft;
             WriteNextFlightFields(nf2);
             _status.Text = "DCS settings saved -- they apply from the next mission load.";
         }
         catch( Exception ex ) { MessageBox.Show(this, ex.Message, "DCS settings not saved", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
+    /// <summary>2026-12-18 (George): the PLAYABLE AIRCRAFT -- accumulatedTemplates.json &lt;side&gt;.Clients.&lt;type&gt; holding
+    /// "UniversalLand" and/or "UniversalCarrier" (the Lua's direct spawn); the JSON's own keys give the side and the type.
+    /// Empty if unreadable (the form then offers the blue Hornet).</summary>
+    private static List<(string Side, string Type, bool Land, bool Carrier)> ReadUniversalAircraft()
+    {
+        var list = new List<(string Side, string Type, bool Land, bool Carrier)>();
+        try
+        {
+            string file = Path.Combine(GslRoot.Find(), "Data", "accumulatedTemplates.json");
+            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            foreach( var side in doc.RootElement.EnumerateObject() )
+            {
+                if( side.Value.ValueKind != JsonValueKind.Object || !side.Value.TryGetProperty("Clients", out var clients)
+                    || clients.ValueKind != JsonValueKind.Object ) continue;
+                foreach( var type in clients.EnumerateObject() )
+                {
+                    if( type.Value.ValueKind != JsonValueKind.Object ) continue;
+                    bool land = type.Value.TryGetProperty("UniversalLand", out _);
+                    bool carrier = type.Value.TryGetProperty("UniversalCarrier", out _);
+                    if( land || carrier ) list.Add((side.Name, type.Name, land, carrier));
+                }
+            }
+        }
+        catch( Exception ) { /* unreadable: the form offers the blue Hornet */ }
+        return list;
     }
 
     /// <summary>2026-12-13: the campaign save of the catalog's map / campaign / mode -> the chapters' Status panels.</summary>
@@ -805,7 +852,7 @@ public partial class MainForm : Form
             string mission = doc.RootElement.TryGetProperty("Mission", out var mm) ? mm.GetString() ?? "" : "";
             string slot = doc.RootElement.TryGetProperty("Slot", out var ss) ? ss.GetString() ?? "" : "";
             var d = ReadNextFlightFields(); // 2026-12-17: the land base stays whatever happens to the mission choice
-            foreach( var k in new[] { "Map", "Mission", "Slot", "Chosen", "Used" } ) d.Remove(k);
+            foreach( var k in new[] { "Map", "Mission", "Slot", "Chosen", "Used", "ThreatFix", "By" } ) d.Remove(k); // 2026-12-17: + the Lua threat-fix return
             if( mission.Length == 0 )
                 _status.Text = "Next flight: no choice (DCS picks as usual).";
             else
