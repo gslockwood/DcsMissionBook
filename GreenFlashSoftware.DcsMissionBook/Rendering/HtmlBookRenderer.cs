@@ -22,6 +22,8 @@ public sealed class HtmlBookRenderer : IBookRenderer
     public static WeaponsDb? Weapons { get; set; }
     /// <summary>2026-12-13 (George): the campaign save the chapters' STATUS panels read (null / empty: no panel).</summary>
     public static CampaignSave? Progress { get; set; }
+    /// <summary>2026-12-19 (George): mission -> its chapter (the Battlefield links each name to its briefing); null = no links.</summary>
+    public static Dictionary<string, string>? ChapterHrefs { get; set; }
     /// <summary>2026-12-13 (George): building the ORIGINAL ISSUE -- the book as at the start: no Status panels, no COMPLETED
     /// marks, no "fly this next".</summary>
     public static bool OriginalIssue { get; set; }
@@ -69,9 +71,11 @@ public sealed class HtmlBookRenderer : IBookRenderer
         return rows;
     }
 
-    /// <summary>A pick key ("lat,lon", 5 decimals) is this site (within ~30 m); an object-id key never matches a site.</summary>
+    /// <summary>A pick key ("lat,lon", 5 decimals) is this site (within ~30 m); 2026-12-20 (George): or a map-object id
+    /// key (a High-Rise building, picked by its id) is this site's Id -- it never matched, so a won High-Rise showed no Status.</summary>
     private static bool SameKey(string key, SiteEntry site)
     {
+        if (!string.IsNullOrEmpty(site.Id) && key == site.Id) return true;
         var a = key.Split(',');
         return a.Length == 2 && double.TryParse(a[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var la)
             && double.TryParse(a[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var lo)
@@ -173,6 +177,10 @@ public sealed class HtmlBookRenderer : IBookRenderer
                  padding:4px 18px 14px; margin:18px 0; }
         .panel > h3:first-child, .panel > .kick:first-child { margin-top:12px; }
         .kick { color:var(--sand); font-weight:700; font-size:12px; letter-spacing:.08em; margin-top:28px; }
+        /* 2026-12-19 (George): WHAT PAGE THIS IS -- a clear label at the top of each page (Contents, Mission briefing,
+           Intel Update, Battlefield): bigger, white on steel blue */
+        main > .kick:first-child, main > .crumb + .kick, .pagekind { display:inline-block; font-size:16px; letter-spacing:.12em;
+            color:#fff; background:var(--steel); padding:5px 14px; border-radius:4px; margin-top:18px; }
         h2 { color:var(--navy); font-size:28px; margin:2px 0 8px; }
         h3 { color:var(--steel); font-size:16px; margin:18px 0 6px; }
         .cols { display:grid; grid-template-columns:1.7fr 1fr; gap:24px; align-items:start; }
@@ -249,7 +257,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
     // 6: the mission map -- routes, zones and threat rings over the overview, a route / threat table
     // 7: the "briefing folder" look -- a manila sheet on a dark desk, EXERCISE bands, each section a panel
     // 8: the look lives in ONE shared book.css (+ book.js) beside the book; pages only link it
-    public int Version => 22; // 2026-12-17: 22 = "Loadout" (not "Slot") in the Slots table; 2026-12-16: 21 = one area picture for many-site missions, 20 = Campaign book (2.0.0)
+    public int Version => 23; // 2026-12-19: 23 = the MISSION BRIEFING label; 2026-12-17: 22 = "Loadout" (not "Slot") in the Slots table; 2026-12-16: 21 = one area picture for many-site missions, 20 = Campaign book (2.0.0)
     // (was) 19; // 2026-12-13: 19 = no "fly next" on a completed mission, 18 = Status per place + MISSION COMPLETE, 17 = Status panel (milestones)
     // (was) 16; // 2026-12-12: 16 = slot radio buttons (fly next), 15 = the site figures zoom // 2026-12-12: 9 = weapons one per line, 10/11/12 = map targets: name on hover only (a new number rewrites every chapter)
 
@@ -427,6 +435,7 @@ public sealed class HtmlBookRenderer : IBookRenderer
         string typeHref = (contentsHref.StartsWith('#') ? "" : contentsHref) + "#" + Slug(TypeOf(m)); // (the print page: in-page)
         sb.Append("<div class='crumb'><a href='").Append(E(contentsHref)).Append("'>Missions</a> / <a href='").Append(E(typeHref))
           .Append("'>").Append(E(TypeOf(m))).Append("</a> / <b>").Append(E(m.Name)).Append("</b></div>")
+          .Append("<div class='kick'>MISSION BRIEFING</div>") // 2026-12-19 (George): what this page is
           .Append("<h2>").Append(E(m.Name)).Append("</h2>");
         StatusPanel(sb, m); // 2026-12-13
         sb.Append("<section class='panel'><div class='cols'><div>");
@@ -565,7 +574,15 @@ public sealed class HtmlBookRenderer : IBookRenderer
         var sb = new StringBuilder();
         Head(sb, "Battlefield");
         sb.Append("<header class='top'>DYNAMICTHEATRE &bull; ").Append(E(catalog.Map.ToUpperInvariant())).Append(" &bull; BATTLEFIELD</header><main>");
-        sb.Append("<div class='kick'>STATE OF THE BATTLEFIELD</div><h2>").Append(E(catalog.Campaign)).Append("</h2>");
+        // 2026-12-19 (George): the MODE, not the save's campaign name -- Missions mode saves under Theatre.lua's campaign
+        // ("Gulf-2", also a campaign's name: it read like Campaign mode)
+        string heading = catalog.Mode switch
+        {
+            "Campaign" => "Campaign: " + catalog.Campaign,
+            "Practice" => "Practice mode (nothing saved)",
+            _ => "Missions mode",
+        };
+        sb.Append("<div class='kick'>STATE OF THE BATTLEFIELD</div><h2>").Append(E(heading)).Append("</h2>");
         int inProg = rows.Count(r => r.Progress == Battlefield.MissionProgress.InProgress), won = rows.Count(r => r.Progress == Battlefield.MissionProgress.Won);
         sb.Append("<div class='cols'><div><p>").Append(rows.Count).Append(" missions: <b>").Append(inProg).Append(" in progress</b>, ")
           .Append(rows.Count - inProg - won).Append(" available, ").Append(won).Append(" won. <b>Do first</b> is what the briefing would ")
@@ -587,7 +604,9 @@ public sealed class HtmlBookRenderer : IBookRenderer
             cover.AddRange(r.SamsCovering.Select(s => "SAM: " + s));
             cover.AddRange(r.InterceptorsCovering.Select(s => "Fighters: " + s));
             cover.AddRange(r.AaaNear.Select(s => "AAA: " + s));
-            sb.Append("<tr><td><b>").Append(E(r.Mission.Name)).Append("</b><br><span class='small'>").Append(E(r.Mission.Type)).Append("</span></td><td>")
+            string name = ChapterHrefs != null && ChapterHrefs.TryGetValue(r.Mission.Name, out var href)
+                ? "<a href='" + E(href) + "'>" + E(r.Mission.Name) + "</a>" : E(r.Mission.Name); // 2026-12-19: -> its briefing
+            sb.Append("<tr><td><b>").Append(name).Append("</b><br><span class='small'>").Append(E(r.Mission.Type)).Append("</span></td><td>")
               .Append(r.FlyingNow ? Badge("FLYING NOW", "--red") + "<br>" : "").Append(status).Append(string.IsNullOrEmpty(r.Detail) ? "" : "<br><span class='small'>" + E(r.Detail) + "</span>").Append("</td><td>")
               .Append(E(r.Area)).Append("</td><td>")
               .Append(!r.HasPosition ? "<span class='small'>position known only in the mission</span>" : cover.Count == 0 ? "&mdash;" : string.Join("<br>", cover.Select(E)))

@@ -16,6 +16,8 @@ public sealed class AppSettings
     public string PlayerSide { get; set; } = "blue";
     /// <summary>2026-12-11: the map whose book is shown (its catalog: Data\Catalogs\&lt;Map&gt;.json); "" = the live one.</summary>
     public string Map { get; set; } = "";
+    /// <summary>2026-12-19: per map, the mission last picked in the Mission list.</summary>
+    public Dictionary<string, string> MissionByMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>2026-12-12: a mission with at most this many sites gets a satellite picture per site; more: one map with
     /// every site marked (the Intel Update shows the one picked, with its picture).</summary>
     public int MaxSiteMaps { get; set; } = 10;

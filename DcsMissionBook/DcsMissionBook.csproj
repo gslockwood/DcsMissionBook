@@ -14,7 +14,7 @@
     <AssemblyName>DCS Mission Book</AssemblyName> <!-- 2026-12-13: naming rule: "DCS" + a space + the name, title and exe alike -->
     <Company>GreenFlashSoftware</Company>
     <Product>DCS Mission Book</Product>
-    <Version>2.1.0</Version>
+    <Version>2.3.0</Version>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <ApplicationIcon>MissionBook.ico</ApplicationIcon> <!-- 2026-12-09: the exe / taskbar / window icon -->
     <Copyright>© 2026 GreenFlashSoftware</Copyright>
@@ -49,7 +49,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GreenFlashSoftware.DcsMissionBook\GreenFlashSoftware.DcsMissionBook.csproj" />
+    <Reference Include="GreenFlashSoftware.WinForms"> <!-- 2026-12-19: SelfPositioningForm (a built DLL, shared by the apps) -->
+      <HintPath>..\..\CommonGFSLibraries\GreenFlashSoftware.WinForms.dll</HintPath>
+    </Reference>
   </ItemGroup>
+  
 
   <ItemGroup>
     <None Update="DcsMissionBook.json">

@@ -20,7 +20,9 @@ public static class BattlefieldBuilder
             var row = new MissionStatus { Mission = m };
             save.Sites.TryGetValue(m.Name, out var saved);
             bool won = save.Missions.TryGetValue(m.Name, out var st) && st.Equals("Succeeded", StringComparison.OrdinalIgnoreCase);
-            row.Progress = won ? MissionProgress.Won : saved != null ? MissionProgress.InProgress : MissionProgress.Available;
+            // 2026-12-19 (George): IN PROGRESS = a pilot has flown it and not finished (the save's "Played"), as the chapters'
+            // Status says -- a saved PLACE alone is only the place chosen for it (almost every mission has one)
+            row.Progress = won ? MissionProgress.Won : Flown(save, m.Name) ? MissionProgress.InProgress : MissionProgress.Available;
 
             // where: the saved site, else the middle of the candidate sites
             double? x = null, z = null;
@@ -34,7 +36,10 @@ public static class BattlefieldBuilder
             else if (m.Sites.Count > 0 && m.Sites.Any(s => s.X != 0 || s.Z != 0))
             {
                 x = m.Sites.Average(s => s.X); z = m.Sites.Average(s => s.Z);
-                row.Area = m.Sites.Count == 1 ? m.Sites[0].Name : $"{m.Sites.Count} candidate sites";
+                // 2026-12-20 (George): intelligence-report wording -- the target is at ONE of the sites
+                row.Area = m.Sites.Count == 1 ? m.Sites[0].Name
+                    : won ? $"Struck at 1 of {m.Sites.Count} suspected sites (location not on file)"
+                    : $"Target at 1 of {m.Sites.Count} suspected sites";
             }
             row.FlyingNow = threats?.Active?.Mission == m.Name;
             row.HasPosition = x.HasValue;
@@ -43,6 +48,10 @@ public static class BattlefieldBuilder
         }
         return rows.OrderByDescending(r => r.FlyingNow).ThenBy(r => r.Progress).ThenBy(r => r.Mission.Name).ToList();
     }
+
+    /// <summary>2026-12-19: flown and not finished -- a pilot's record says Active / InProgress.</summary>
+    private static bool Flown(CampaignSave save, string mission) =>
+        save.Played.TryGetValue(mission, out var recs) && recs.Any(r => r.Status is "Active" or "InProgress");
 
     /// <summary>
     /// 2026-12-08: the Intel Update for ONE mission, from the same three files: which site (siteIndex = a candidate
@@ -56,7 +65,7 @@ public static class BattlefieldBuilder
         save.Sites.TryGetValue(m.Name, out var saved);
         var active = threats?.Active is { } act && act.Mission == m.Name ? act : null;
         bool won = save.Missions.TryGetValue(m.Name, out var st) && st.Equals("Succeeded", StringComparison.OrdinalIgnoreCase);
-        var row = new MissionStatus { Mission = m, Progress = won ? MissionProgress.Won : saved != null || active != null ? MissionProgress.InProgress : MissionProgress.Available };
+        var row = new MissionStatus { Mission = m, Progress = won ? MissionProgress.Won : Flown(save, m.Name) || active != null ? MissionProgress.InProgress : MissionProgress.Available };
 
         SiteEntry? Nearest(double x, double z) => m.Sites.Count == 0 ? null : m.Sites.OrderBy(s => (s.X - x) * (s.X - x) + (s.Z - z) * (s.Z - z)).First();
         double? px = null, pz = null;

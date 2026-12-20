@@ -92,6 +92,57 @@ public static class CampaignPlan
         return names;
     }
 
+    /// <summary>2026-12-19 (George): a campaign's settings file, DynamicTheatre\&lt;Map&gt;\Campaigns\&lt;name&gt;\Campaign.lua (may not
+    /// exist yet: the campaign is Theatre.lua as it is).</summary>
+    public static string CampaignLua(string root, string map, string name) =>
+        Path.Combine(MapDir(root, map), "Campaigns", Safe(name), "Campaign.lua");
+
+    /// <summary>2026-12-19 (George, moved from the launcher's Theatres.NewCampaign): a NEW campaign of a map -- its Campaign.lua
+    /// a copy of copyFrom's (its stages, base owners ...; none / no file: a starter file) and an empty save folder
+    /// Data\Saves\&lt;Map&gt;\&lt;name&gt; (its first session = day one). Returns its Campaign.lua.</summary>
+    public static string NewCampaign(string root, string map, string name, string? copyFrom)
+    {
+        string lua = CampaignLua(root, map, name);
+        string save = Path.Combine(root, "Data", "Saves", map, Safe(name));
+        if (Directory.Exists(save) || File.Exists(lua)) throw new IOException($"A campaign '{name}' already exists for {map}.");
+        Directory.CreateDirectory(Path.GetDirectoryName(lua)!);
+        string? from = copyFrom is null ? null : CampaignLua(root, map, copyFrom);
+        if (from != null && File.Exists(from))
+        {
+            // the header names its folder: point it at the new one
+            File.WriteAllText(lua, File.ReadAllText(from).Replace(@"\Campaigns\" + Safe(copyFrom!) + @"\", @"\Campaigns\" + Safe(name) + @"\"));
+        }
+        else WriteStarter(root, map, name);
+        Directory.CreateDirectory(save);
+        return lua;
+    }
+
+    /// <summary>A starter Campaign.lua (nothing different from Theatre.lua yet -- every key commented out).</summary>
+    public static void WriteStarter(string root, string map, string name)
+    {
+        string lua = CampaignLua(root, map, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(lua)!);
+        File.WriteAllText(lua, string.Join("\r\n", new[]
+        {
+            "-------------------------------------------------------------------------------------------------",
+            $"-- Campaign.lua  (DynamicTheatre\\{map}\\Campaigns\\{Safe(name)}\\)",
+            $"-- {DateTime.Now:yyyy-MM-dd}: the campaign '{name}' -- what it does differently from Commands\\Theatre.lua.",
+            "-- Any key here REPLACES Theatre.lua's (Persistence: merged key by key); keys not given come from Theatre.lua.",
+            "-- Copy a block from Theatre.lua (e.g. Airbases) or from another campaign's Campaign.lua (e.g. Conquest -- the", // 2026-12-20: Conquest is no longer in Theatre.lua
+            "-- campaigns are in Campaigns\\<name>\\Campaign.lua) and change it. Only returns a table.",
+            "-------------------------------------------------------------------------------------------------",
+            "",
+            "return {",
+            "\tKind = \"Campaign\",",
+            "",
+            "\t-- Airbases = { Blue = { ... }, Red = { ... } },        -- who owns each base at the start",
+            "\t-- Conquest = { Enabled = true, Stages = { ... } },     -- the campaign path (Campaign mode)",
+            "\t-- Persistence = { RunwayRepairDays = { 5, 25 } },     -- only the settings that differ",
+            "}",
+            "",
+        }));
+    }
+
     /// <summary>The campaign's stages in order (its own Conquest, else Theatre.lua's) with their state from its save.</summary>
     public static Result Load(string root, string dataDir, string map, string campaign)
     {

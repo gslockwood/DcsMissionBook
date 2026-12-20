@@ -285,6 +285,12 @@ public sealed class BookBuilder
     {
         WriteAssets(outputDir);
         var rows = Battlefield.BattlefieldBuilder.Build(catalog, save, threats, playerSide);
+        // 2026-12-19 (George): each mission's name links to its briefing (its chapter, where it has been built)
+        var hrefs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in ChapterFiles(catalog.Missions))
+            if (File.Exists(Path.Combine(outputDir, ChapterFolder, kv.Value)))
+                hrefs[kv.Key] = ChapterFolder + "/" + Uri.EscapeDataString(kv.Value);
+        Rendering.HtmlBookRenderer.ChapterHrefs = hrefs;
         string file = Path.Combine(outputDir, "Battlefield" + _renderer.Extension);
         await File.WriteAllTextAsync(file, _renderer.RenderBattlefield(catalog, rows, save.Saved, threats), ct);
         Log?.Invoke($"Written: {file} ({rows.Count} missions)");
@@ -495,6 +501,15 @@ public sealed class BookBuilder
     public sealed record BookStatus(bool Built, bool Unknown, string BuiltAt, List<string> New, List<string> Changed, List<string> Removed)
     {
         public bool Stale => Built && !Unknown && New.Count + Changed.Count + Removed.Count > 0;
+    }
+
+    /// <summary>2026-12-19 (George): the BUILT chapter of a mission (its file, from book.json); null = not built yet.</summary>
+    public static string? ChapterPath(string bookDir, string mission)
+    {
+        var manifest = BookManifest.Load(Path.Combine(bookDir, "book.json"));
+        if (!manifest.Chapters.TryGetValue(mission, out var c) || string.IsNullOrEmpty(c.File)) return null;
+        string path = Path.Combine(bookDir, ChapterFolder, c.File);
+        return File.Exists(path) ? path : null;
     }
 
     public static BookStatus StatusOf(MissionCatalog catalog, string bookDir)

@@ -1,8 +1,10 @@
 using GreenFlashSoftware.DcsMissionBook;
+using GreenFlashSoftware.WinForms;
 using GreenFlashSoftware.DcsMissionBook.Imagery;
 using GreenFlashSoftware.DcsMissionBook.Model;
 using GreenFlashSoftware.DcsMissionBook.Rendering;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -16,13 +18,14 @@ namespace DcsMissionBook;
 /// the Intel Update to the mission being flown.
 /// 2026-12-17: a designer form -- the menus, toolbar, banner, browser pane and status bar are in MainForm.Designer.cs.
 /// </summary>
-public partial class MainForm : Form
+public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers where it was (CommonGFSLibraries)
 {
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly EsriSatelliteImageService _images = new();
     private readonly EsriOverviewMapService _overview = new();
     private readonly BookBuilder _builder;
     private string? _lastActive; // 2026-12-08: the mission DCS was flying at the last look (Follow DCS switches when it changes)
+    private (string? Mission, int Done) _winBaseline; // 2026-12-20: its "Completed" milestones when it became active (a new one = won)
     private FileSystemWatcher? _watcher;
     private bool _catalogChanged; // 2026-12-08: DCS rewrote MissionCatalog.json -> reload it at the next settle tick
     private bool _saveChanged;    // 2026-12-16 (George): DCS wrote the campaign save (a win, a landing) -> the book's Status updates
@@ -33,7 +36,9 @@ public partial class MainForm : Form
     // 2026-12-11: one catalog per map (Data\Catalogs\<Map>.json, the Lua writes it beside the live one) and one book per
     // map (OutputDir\<Map>\). _live = the live catalog (what DCS loaded last): the kneeboard always follows it.
     private MissionCatalog? _live;
-    private bool _fillingMaps;
+    private List<string> _maps = new(); // 2026-12-19: the maps with a catalog (the View row's Map list)
+    private bool _fillingMaps, _fillingBook; // 2026-12-19: filling the View row's lists is not a pick
+    private bool _fillingMissions, _fillingSites; // 2026-12-19: ... nor filling the Mission / Site lists (no page opens)
     private string DataDir => Path.GetDirectoryName(_settings.CatalogPath) ?? ".";
     private string CatalogsDir => Path.Combine(DataDir, "Catalogs");
     /// <summary>The shown map's book folder: OutputDir\&lt;Map&gt;.</summary>
@@ -81,6 +86,17 @@ public partial class MainForm : Form
         Text = "DCS Mission Book - " + (typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?"); // 2026-12-11: the csproj <Version>
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); // 2026-12-09: MissionBook.ico (the exe's icon)
         _builder = new BookBuilder(new HtmlBookRenderer(), _images, _overview);
+        // 2026-12-19 (George): the info bar -- its buttons LOOK like buttons, the next-session line stands out
+        foreach( var bar in new ToolStrip[] { _barView, _barFly, _bar } ) // 2026-12-19: three rows -- View, Next flight, Pages
+        {
+            bar.Renderer = new InfoBarRenderer();
+            foreach( ToolStripItem it in bar.Items )
+                if( it is ToolStripButton b ) { b.Padding = new Padding(8, 2, 8, 2); b.Margin = new Padding(3, 2, 3, 2); }
+        }
+        labelFly.Font = new Font(_bar.Font, FontStyle.Bold);
+        labelMission.Font = new Font(_bar.Font, FontStyle.Bold); // 2026-12-19: row 3 = one mission
+        labelPlay.Font = new Font(_bar.Font, FontStyle.Bold);
+        labelPlay.ForeColor = Color.FromArgb(20, 35, 58);
         _builder.MaxSiteMaps = HtmlBookRenderer.MaxSiteMaps = Math.Max(1, _settings.MaxSiteMaps); // 2026-12-12
         HtmlBookRenderer.Weapons = WeaponsDb.TryLoad(string.IsNullOrWhiteSpace(_settings.WeaponsPath)
             ? WeaponsDb.DefaultPath() : _settings.WeaponsPath); // 2026-12-12: the slots' weapons (null = names only)
@@ -99,11 +115,22 @@ public partial class MainForm : Form
     private void menuFileBooksFolder_Click(object? sender, EventArgs e) => PickOutput();
     private void menuFileOpenFolder_Click(object? sender, EventArgs e) => OpenFolder(BookDir);
     private void menuFileExit_Click(object? sender, EventArgs e) => Close();
-    private async void menuToolsPreferences_Click(object? sender, EventArgs e) => await ShowPreferencesAsync();
-    private void menuToolsDcsSettings_Click(object? sender, EventArgs e) => ShowDcsSettings(); // 2026-12-16
+    private async void menuFileSettings_Click(object? sender, EventArgs e) => await ShowSettingsAsync(); // 2026-12-19
+    private async void buttonNextSession_Click(object? sender, EventArgs e) => await ShowNextSessionAsync(); // 2026-12-19
     private async void menuBookBuild_Click(object? sender, EventArgs e) => await BuildAsync(null); // 2026-12-12: builds what changed, then shows it
     // 2026-12-13 (George): two books -- every mission, or the campaign's stages in order (read-only)
-    private async void menuBookMissions_Click(object? sender, EventArgs e) => await SwitchBookAsync(null, menuBookMissions, menuBookCampaign);
+    // 2026-12-19 (George): the VIEW row -- a map / a book picked changes only what is shown (never your next flight)
+    private async void _map_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if( _fillingMaps || _map.SelectedItem is not string mp ) return;
+        ShowMap(mp);
+        await FollowPlayModeAsync(); // that map's book as its play mode says (Next flight > Change...)
+    }
+    private async void _book_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if( _fillingBook || _book.SelectedItem is not string b ) return;
+        await SwitchBookAsync(b.StartsWith(CampaignPrefix, StringComparison.Ordinal) ? b[CampaignPrefix.Length..] : null);
+    }
     private async void menuBookPdfPlain_Click(object? sender, EventArgs e) => await ExportPdfAsync(colour: false);
     private async void menuBookPdfColour_Click(object? sender, EventArgs e) => await ExportPdfAsync(colour: true);
     private async void menuBookZip_Click(object? sender, EventArgs e) => await ExportZipAsync();
@@ -114,32 +141,155 @@ public partial class MainForm : Form
     private async void buttonChapter_Click(object? sender, EventArgs e) => await BuildAsync(_missions.SelectedItem as string);
     private async void buttonIntel_Click(object? sender, EventArgs e) => await BuildIntelAsync();
     private async void buttonBattlefield_Click(object? sender, EventArgs e) => await BuildBattlefieldAsync();
-    private void _missions_SelectedIndexChanged(object? sender, EventArgs e) => FillSites();
-    private void _map_SelectedIndexChanged(object? sender, EventArgs e) { if( !_fillingMaps && _map.SelectedItem is string mp ) ShowMap(mp); }
+    // 2026-12-19 (George): the Mission / Site lists NAVIGATE -- a mission picked opens its page of the kind shown (an Intel
+    // Update stays an Intel Update; anything else: its briefing); a site picked opens that site's Intel Update
+    private async void _missions_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        FillSites();
+        if( _fillingMissions || _cts != null || _missions.SelectedItem is not string name ) return;
+        if( _catalog is { Map.Length: > 0 } ) { _settings.MissionByMap[_catalog.Map] = name; _settings.Save(); } // 2026-12-19
+        if( _view == View.Intel ) await BuildIntelAsync();
+        else await ShowBriefingAsync(name);
+    }
+    private async void _sites_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if( _fillingSites || _cts != null ) return;
+        await BuildIntelAsync();
+    }
+    private async void buttonContents_Click(object? sender, EventArgs e) => await ShowContentsAsync();
+
+    // 2026-12-19 (George): CAMPAIGNS menu -- the campaign files of the map shown; "the campaign shown" = the one in the Book
+    // list (Missions shown: those items are greyed). Moved from the launcher (New / Edit campaign).
+    private void menuCampaigns_DropDownOpening(object? sender, EventArgs e)
+    {
+        string map = _catalog?.Map ?? "";
+        string? c = _campaignBook ? _campaign : null;
+        menuCampaignsNew.Enabled = menuCampaignsFolder.Enabled = map.Length > 0;
+        menuCampaignsNew.Text = map.Length > 0 ? $"&New campaign for {map}..." : "&New campaign...";
+        menuCampaignsCopy.Enabled = menuCampaignsEdit.Enabled = c != null;
+        menuCampaignsCopy.Text = c != null ? $"New campaign &from \"{c}\"..." : "New campaign &from the one shown (pick it in the Book list)";
+        menuCampaignsEdit.Text = c != null ? $"&Edit \"{c}\"..." : "&Edit the campaign shown (pick it in the Book list)";
+    }
+    private void menuCampaignsNew_Click(object? sender, EventArgs e) => NewCampaign(null);
+    private void menuCampaignsCopy_Click(object? sender, EventArgs e) => NewCampaign(_campaignBook ? _campaign : null);
+    private void menuCampaignsEdit_Click(object? sender, EventArgs e) => EditCampaign();
+    private void menuCampaignsFolder_Click(object? sender, EventArgs e)
+    {
+        if( _catalog is null ) return;
+        string dir = Path.Combine(GslRoot.Find(), "DynamicTheatre", _catalog.Map, "Campaigns");
+        Directory.CreateDirectory(dir);
+        OpenFolder(dir);
+    }
+
+    /// <summary>A new campaign for the map shown: a copy of copyFrom's Campaign.lua (none: a starter file), an empty save
+    /// (its first session starts the war fresh). Opens the new Campaign.lua in the editor.</summary>
+    private void NewCampaign(string? copyFrom)
+    {
+        if( _catalog is null ) return;
+        string map = _catalog.Map;
+        string copyText = copyFrom != null && File.Exists(CampaignPlan.CampaignLua(GslRoot.Find(), map, copyFrom))
+            ? $"a copy of '{copyFrom}'s settings" : "a starter settings file";
+        using var dlg = new GreenFlashSoftware.WinForms.PromptForm("New campaign",
+            $"Name of the new {map} campaign (letters, digits, - and _).\r\nIt starts with {copyText}:");
+        if( dlg.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.Value) ) return;
+        string name = dlg.Value.Trim();
+        string lua;
+        try { lua = CampaignPlan.NewCampaign(GslRoot.Find(), map, name, copyFrom); }
+        catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+        {
+            MessageBox.Show(this, ex.Message, "Campaign not created", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        FillBooks(); // (it is in the Book list now)
+        _status.Text = $"Campaign '{name}' created for {map} -- its first session starts the war fresh. Play it: Next flight > Change...";
+        OpenInEditor(lua);
+    }
+
+    /// <summary>Opens the campaign shown's Campaign.lua in the editor; none yet: offers a starter file.</summary>
+    private void EditCampaign()
+    {
+        if( _catalog is null || !_campaignBook || _campaign is null ) return;
+        string root = GslRoot.Find(), lua = CampaignPlan.CampaignLua(root, _catalog.Map, _campaign);
+        if( !File.Exists(lua) )
+        {
+            if( MessageBox.Show(this, $"'{_campaign}' has no Campaign.lua yet -- it uses Theatre.lua as it is.\r\n\r\n" +
+                    "Create a starter file to edit (nothing in it changes the campaign until you uncomment a setting)?",
+                    "Edit campaign", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes ) return;
+            try { CampaignPlan.WriteStarter(root, _catalog.Map, _campaign); }
+            catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+            {
+                MessageBox.Show(this, ex.Message, "Campaign.lua not created", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+        }
+        OpenInEditor(lua);
+    }
+
+    /// <summary>Opens a file for editing: Notepad++ when it is installed; otherwise Windows' editor for its type (the "edit"
+    /// verb -- never "open": a .lua could be run); no editor registered: Notepad. (From the launcher, 2026-12-19.)</summary>
+    private static void OpenInEditor(string file)
+    {
+        string notepadPP = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Notepad++", "notepad++.exe");
+        if( File.Exists(notepadPP) )
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(notepadPP, $"\"{file}\"") { UseShellExecute = false });
+            return;
+        }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true, Verb = "edit" }); }
+        catch( System.ComponentModel.Win32Exception )
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{file}\"") { UseShellExecute = true });
+        }
+    }
+
+    /// <summary>2026-12-19: the mission's BUILT chapter, at once (the Briefing button rewrites it first); not built yet: built.</summary>
+    private async Task ShowBriefingAsync(string mission)
+    {
+        string? chapter = BookBuilder.ChapterPath(BookDir, mission);
+        if( chapter is null ) { await BuildAsync(mission); return; }
+        await ShowAsync(chapter);
+        _view = View.Book;
+    }
+
+    /// <summary>2026-12-19 (George): the book's table of contents (the master page); no book yet: the page that says so.</summary>
+    private async Task ShowContentsAsync()
+    {
+        if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
+        string master = Path.Combine(BookDir, BookBuilder.MasterName + ".html");
+        if( File.Exists(master) ) { await ShowAsync(master); _view = View.Book; }
+        else { await ShowNoBookAsync(_catalog.Map, _catalog.Missions.Count, BookDir); _view = View.None; }
+    }
     private void MainForm_Shown(object? sender, EventArgs e) => StartUp();
     private void MainForm_FormClosed(object? sender, FormClosedEventArgs e) { _watcher?.Dispose(); _settle.Dispose(); _images.Dispose(); _overview.Dispose(); }
 
-    /// <summary>The map's campaigns (Theatre.lua's own + Campaigns\*), listed when the Campaign book menu opens.</summary>
-    private void menuBookCampaign_DropDownOpening(object? sender, EventArgs e)
+    private const string CampaignPrefix = "Campaign: ";
+
+    /// <summary>2026-12-19 (George): the Book list -- "Missions" + each campaign of the map shown (Theatre.lua's own +
+    /// Campaigns\*), the one shown selected. (Was the Book menu's Missions book / Campaign book.)</summary>
+    private void FillBooks()
     {
-        menuBookCampaign.DropDownItems.Clear();
         List<string> names;
         try { names = _catalog is null ? new() : CampaignPlan.List(GslRoot.Find(), _catalog.Map); }
         catch( Exception ex ) { names = new(); _status.Text = "Campaigns not read: " + ex.Message; }
-        if( names.Count == 0 ) menuBookCampaign.DropDownItems.Add(new ToolStripMenuItem("(no campaign for this map)") { Enabled = false });
-        foreach( var n in names )
-        {
-            var item = new ToolStripMenuItem(n) { Checked = _campaignBook && n == _campaign };
-            item.Click += async (_, _) => await SwitchBookAsync(n, menuBookMissions, menuBookCampaign);
-            menuBookCampaign.DropDownItems.Add(item);
-        }
+        _fillingBook = true;
+        _book.Items.Clear();
+        _book.Items.Add("Missions");
+        foreach( var n in names ) _book.Items.Add(CampaignPrefix + n);
+        _book.SelectedItem = _campaignBook && _campaign != null ? CampaignPrefix + _campaign : "Missions";
+        if( _book.SelectedIndex < 0 ) _book.SelectedIndex = 0;
+        _fillingBook = false;
     }
 
     private async void _settle_Tick(object? sender, EventArgs e)
     {
         _settle.Stop();
         if( _catalogChanged && _cts is null ) { _catalogChanged = false; _saveChanged = false; LiveCatalogChanged(); } // (that also updates the book)
-        else if( _saveChanged && _cts is null ) { _saveChanged = false; _ = AutoUpdateBookAsync(); } // 2026-12-16: only the chapters whose Status changed
+        else if( _saveChanged && _cts is null )
+        {
+            _saveChanged = false;
+            await AutoUpdateBookAsync(); // 2026-12-16: only the chapters whose Status changed
+            if( await ShowWonBriefingAsync() ) return; // 2026-12-20: the mission flown was just won -> its briefing
+        }
         await RefreshAsync();
     }
 
@@ -158,17 +308,29 @@ public partial class MainForm : Form
         LoadCatalog(dlg.FileName, quiet: false);
     }
 
-    /// <summary>2026-12-08: Tools > Preferences -- saves, reloads the catalog if its path changed, refreshes the live page.</summary>
-    private async Task ShowPreferencesAsync()
+    /// <summary>2026-12-19 (George): File > Settings (was Tools > Preferences + the DCS options of Tools > DCS Settings) --
+    /// the folders and Follow DCS (the app's settings) and the DCS options (Saved Games\DCS\GreenFlashSoftware\Settings.json,
+    /// read by the Lua at the next mission load). Reloads the catalog if its path changed, refreshes the live page.</summary>
+    private async Task ShowSettingsAsync()
     {
-        using var f = new PreferencesForm(_settings);
+        string file = Path.Combine(GslRoot.GreenFlashDir, "Settings.json");
+        var cur = new Dictionary<string, JsonElement>();
+        try { if( File.Exists(file) ) cur = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(file)) ?? new(); }
+        catch( Exception ) { /* unreadable: start from defaults */ }
+        using var f = new SettingsForm(_settings, cur);
         if( f.ShowDialog(this) != DialogResult.OK ) return;
         string oldCatalog = _settings.CatalogPath;
         f.ApplyTo(_settings);
         _settings.Save();
-        _status.Text = "Preferences saved.";
+        try
+        {
+            Directory.CreateDirectory(GslRoot.GreenFlashDir);
+            File.WriteAllText(file, JsonSerializer.Serialize(f.DcsValues(), new JsonSerializerOptions { WriteIndented = true }));
+            _status.Text = "Settings saved -- the DCS options apply from the next mission load.";
+        }
+        catch( Exception ex ) { MessageBox.Show(this, ex.Message, "DCS options not saved", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         if( !string.Equals(oldCatalog, _settings.CatalogPath, StringComparison.OrdinalIgnoreCase) ) LoadCatalog(_settings.CatalogPath, quiet: false);
-        await RefreshAsync(); // (player side / paths change the Battlefield and Intel pages)
+        await RefreshAsync(); // (the paths change the Battlefield and Intel pages)
     }
 
     private void OpenFolder(string dir)
@@ -193,8 +355,18 @@ public partial class MainForm : Form
             string? keep = _missions.SelectedItem as string; // 2026-12-08: a reload keeps the mission picked
             string? oldMap = _catalog?.Map;
             _catalog = MissionCatalog.Load(path);
+            // 2026-12-19 (George): another map -> the OTHER map's campaign book is not this map's: back to its Missions book
+            // FIRST (it used to be reset after the page was chosen: the Gulf showed "no book yet" -- it looked for the
+            // Caucasus campaign's book in the Gulf folder). FollowPlayModeAsync then opens this map's campaign book if its mode says.
+            if( oldMap != null && !string.Equals(oldMap, _catalog.Map, StringComparison.OrdinalIgnoreCase) )
+            {
+                _campaignBook = false;
+                _campaign = null;
+                _campaignCat = null;
+            }
             // 2026-12-11: a catalog for ANOTHER map: the page shown belongs to the old map -- replaced by a note
-            if( oldMap != null && !string.Equals(oldMap, _catalog.Map, StringComparison.OrdinalIgnoreCase) && _view != View.None )
+            // 2026-12-19 (George): also at START -- the book shows by itself (no "View" any more)
+            if( oldMap is null || !string.Equals(oldMap, _catalog.Map, StringComparison.OrdinalIgnoreCase) )
             {
                 // 2026-12-18 (George): that map's OWN book when it was built (the banner says if it is out of date) -- the note
                 // only when there is none yet
@@ -206,21 +378,18 @@ public partial class MainForm : Form
                 }
                 else
                 {
-                    try
-                    {
-                        _web.NavigateToString($"<html><body style='font-family:Segoe UI;margin:40px;color:#14233A'><h2>{_catalog.Map} " +
-                            $"({_catalog.Missions.Count} missions)</h2><p>No {_catalog.Map} book has been built yet (the page shown " +
-                            $"before was for {oldMap}).</p><p><b>Book &rarr; Build / View Mission Book</b> builds it (in its own folder: " +
-                            $"{BookDir}).</p></body></html>");
-                    }
-                    catch( InvalidOperationException ) { /* browser not ready: the status bar says it */ }
+                    _ = ShowNoBookAsync(_catalog.Map, _catalog.Missions.Count, BookDir);
                     _view = View.None;
                 }
             }
+            if( (oldMap is null || !string.Equals(oldMap, _catalog.Map, StringComparison.OrdinalIgnoreCase))
+                && _settings.MissionByMap.TryGetValue(_catalog.Map, out var remembered) ) keep = remembered; // 2026-12-19
+            _fillingMissions = true; // 2026-12-19: (re)filling the list opens no page
             _missions.Items.Clear();
             foreach( var m in _catalog.Missions ) _missions.Items.Add(m.Name);
             if( keep != null && _missions.Items.Contains(keep) ) _missions.SelectedItem = keep;
             else if( _missions.Items.Count > 0 ) _missions.SelectedIndex = 0;
+            _fillingMissions = false;
             _status.Text = $"Catalog: {_catalog.Missions.Count} missions ({_catalog.Map}, exported {_catalog.Exported})";
             FillMaps();
             Watch(DataDir); // 2026-12-11: always the Lua's Data folder (a map catalog is in Data\Catalogs)
@@ -247,6 +416,7 @@ public partial class MainForm : Form
         string? path = _settings.Map.Length > 0 ? MapCatalogPath(_settings.Map) : null;
         if( _live != null && string.Equals(_live.Map, _settings.Map, StringComparison.OrdinalIgnoreCase) ) path = _settings.CatalogPath;
         LoadCatalog(path != null && File.Exists(path) ? path : _settings.CatalogPath, quiet: true);
+        _ = FollowPlayModeAsync(); // 2026-12-19 (George): the book the map's play mode says (Next flight > Change...)
     }
 
     /// <summary>The live catalog (what DCS loaded last). Its map's copy in Data\Catalogs is made here when missing (a
@@ -285,56 +455,143 @@ public partial class MainForm : Form
     }
 
     /// <summary>2026-12-13 (George): the Missions book (campaign null) or a campaign's Campaign book.</summary>
-    private async Task SwitchBookAsync(string? campaign, ToolStripMenuItem missionsItem, ToolStripMenuItem campaignItem)
+    private async Task SwitchBookAsync(string? campaign)
     {
-        if( _cts != null ) { _status.Text = "Busy -- wait for the current job to finish, or Cancel it."; return; }
+        if( _cts != null ) { _status.Text = "Busy -- wait for the current job to finish, or Cancel it."; FillBooks(); return; }
         _campaignBook = campaign != null;
         _campaign = campaign;
         _campaignCat = null;
-        missionsItem.Checked = !_campaignBook;
-        campaignItem.Checked = _campaignBook;
+        FillBooks(); // 2026-12-19: the View row's Book list shows it
         if( _campaignBook && RefreshCampaign() is { Stages.Count: 0 } )
             _status.Text = $"Campaign '{campaign}': no stages found (Conquest off, or none listed) -- the book has no missions.";
         UpdateBanner();
         await BuildAsync(null); // builds what changed (all of it, the first time), then shows it
     }
 
-    /// <summary>2026-12-16 (George): the DCS SETTINGS the Lua reads at mission load (CSG_Bootstrap: DT_SETTINGS) --
-    /// Saved Games\DCS\GreenFlashSoftware\Settings.json. Pre-mission: they apply from the next mission load. A box left
-    /// grey (not set) keeps Theatre.lua's value.</summary>
-    private void ShowDcsSettings()
+    /// <summary>2026-12-19 (George): NEXT FLIGHT > Change... -- what you fly next ON THE MAP SHOWN: its play mode and campaign
+    /// (Data\PlayMode.json, one choice per map) and the aircraft / start / land base (NextFlight.json). The map itself is
+    /// picked in the View row. Was Tools > DCS Settings (2026-12-16); the launcher no longer chooses the play mode.</summary>
+    private async Task ShowNextSessionAsync()
     {
-        string file = Path.Combine(GslRoot.GreenFlashDir, "Settings.json");
-        var cur = new Dictionary<string, JsonElement>();
-        try { if( File.Exists(file) ) cur = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(file)) ?? new(); }
-        catch( Exception ) { /* unreadable: start from defaults */ }
-        // 2026-12-17 (George): the land base -- our side's airfields when the catalog was written; kept in NextFlight.json
         var nf = ReadNextFlightFields();
-        string lb0 = nf.TryGetValue("LandBase", out var lbv) && lbv is JsonElement lbe && lbe.ValueKind == JsonValueKind.String
-            ? lbe.GetString() ?? "" : "";
-        var bases = (_catalog?.Airbases ?? new())
-            .Where(ab => string.Equals(ab.Side, _settings.PlayerSide, StringComparison.OrdinalIgnoreCase)).Select(ab => ab.Name);
-        string st0 = nf.TryGetValue("Start", out var stv) && stv is JsonElement ste && ste.ValueKind == JsonValueKind.String
-            ? ste.GetString() ?? "Land" : "Land"; // 2026-12-18: the start (no Universal slots in the .miz)
-        string NfText(string nfKey, string nfDefault) => nf.TryGetValue(nfKey, out var nfVal) && nfVal is JsonElement nfEl
-            && nfEl.ValueKind == JsonValueKind.String ? nfEl.GetString() ?? nfDefault : nfDefault;
-        using var dlg = new DcsSettingsForm(cur, bases, lb0, st0, ReadUniversalAircraft(), NfText("Side", "blue"),
-            NfText("Aircraft", "FA-18C_hornet")); // 2026-12-17: a designer form; 2026-12-18: + the aircraft
+        var modes = ReadPlayModes();
+        string map0 = _catalog?.Map ?? _settings.Map;
+        if( map0.Length == 0 ) { _status.Text = "No map shown yet -- DCS writes the catalog at the first session."; return; }
+        using var dlg = new NextFlightForm(map0,
+            m => modes.TryGetValue(m, out var v) ? v : ("Missions", ""),
+            m => { try { return CampaignPlan.List(GslRoot.Find(), m); } catch( Exception ) { return new List<string>(); } },
+            BasesFor, NfText(nf, "LandBase", ""), NfText(nf, "LandBaseMap", ""), NfText(nf, "Start", "Land"),
+            ReadUniversalAircraft(), NfText(nf, "Side", "blue"), NfText(nf, "Aircraft", "FA-18C_hornet"));
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
         try
         {
-            Directory.CreateDirectory(GslRoot.GreenFlashDir);
-            File.WriteAllText(file, JsonSerializer.Serialize(dlg.SettingsValues(), new JsonSerializerOptions { WriteIndented = true }));
-            var nf2 = ReadNextFlightFields(); // the land base (NextFlight.json, read at your next slot pick)
-            if( dlg.LandBase.Length > 0 ) { nf2["LandBase"] = dlg.LandBase; nf2["LandBaseMap"] = _catalog?.Map ?? ""; }
+            WritePlayMode(dlg.Map, dlg.Mode, dlg.Campaign);
+            var nf2 = ReadNextFlightFields();
+            if( dlg.LandBase.Length > 0 ) { nf2["LandBase"] = dlg.LandBase; nf2["LandBaseMap"] = dlg.Map; }
             else { nf2.Remove("LandBase"); nf2.Remove("LandBaseMap"); }
-            nf2["Start"] = dlg.Start; // 2026-12-18: "Land" | "Carrier" (the Lua's direct spawn)
-            nf2["Side"] = dlg.Side; // 2026-12-18: the aircraft (accumulatedTemplates.json <Side>.Clients.<Aircraft>)
+            nf2["Start"] = dlg.Start;
+            nf2["Side"] = dlg.Side;
             nf2["Aircraft"] = dlg.Aircraft;
             WriteNextFlightFields(nf2);
-            _status.Text = "DCS settings saved -- they apply from the next mission load.";
+            _settings.PlayerSide = dlg.Side; // (the Battlefield's "hostile" is the other side)
+            _settings.Save();
+            _status.Text = $"Next flight saved -- {dlg.Map}, {dlg.Mode} mode: it applies from the next mission load.";
         }
-        catch( Exception ex ) { MessageBox.Show(this, ex.Message, "DCS settings not saved", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        catch( Exception ex ) { MessageBox.Show(this, ex.Message, "Next flight not saved", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        UpdatePlayLabel();
+        await FollowPlayModeAsync(); // ... and the play mode
+    }
+
+    /// <summary>2026-12-19 (George): the book shown follows the next session's choice for the map shown -- Campaign mode: that
+    /// campaign's Campaign book; Missions / Practice: the Missions book. (Book > Missions / Campaign book still browse freely.)</summary>
+    private async Task FollowPlayModeAsync()
+    {
+        if( _catalog is null ) return;
+        var (mode, campaign) = ReadPlayModes().TryGetValue(_catalog.Map, out var v) ? v : ("Missions", "");
+        string? want = mode == "Campaign" && campaign.Length > 0 ? campaign : null;
+        if( want is null ? !_campaignBook : _campaignBook && string.Equals(_campaign, want, StringComparison.OrdinalIgnoreCase) ) return;
+        await SwitchBookAsync(want);
+    }
+
+    private static string NfText(Dictionary<string, object?> nf, string key, string def) =>
+        nf.TryGetValue(key, out var v) && v is JsonElement el && el.ValueKind == JsonValueKind.String ? el.GetString() ?? def
+        : v as string ?? def;
+
+    /// <summary>2026-12-19: our side's airfields on a map (its catalog: the one shown, else Data\Catalogs\&lt;Map&gt;.json).</summary>
+    private List<string> BasesFor(string map)
+    {
+        MissionCatalog? c = _catalog != null && string.Equals(_catalog.Map, map, StringComparison.OrdinalIgnoreCase) ? _catalog : null;
+        try { if( c is null && File.Exists(MapCatalogPath(map)) ) c = MissionCatalog.Load(MapCatalogPath(map)); }
+        catch( Exception ) { /* unreadable: no bases offered */ }
+        return (c?.Airbases ?? new()).Where(ab => string.Equals(ab.Side, _settings.PlayerSide, StringComparison.OrdinalIgnoreCase))
+            .Select(ab => ab.Name).ToList();
+    }
+
+    /// <summary>2026-12-19 (George): Data\PlayMode.json, ONE CHOICE PER MAP -- { "Maps": { "&lt;Map&gt;": { "Mode", "Campaign" } } }
+    /// (CSG_Bootstrap.lua reads the entry of the map DCS loads). The launcher's old one-map form { Map, Campaign, Mode } is read too.</summary>
+    private string PlayModePath => Path.Combine(DataDir, "PlayMode.json");
+
+    private Dictionary<string, (string Mode, string Campaign)> ReadPlayModes()
+    {
+        var d = new Dictionary<string, (string Mode, string Campaign)>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if( !File.Exists(PlayModePath) || JsonNode.Parse(File.ReadAllText(PlayModePath)) is not JsonObject root ) return d;
+            if( root["Maps"] is JsonObject maps )
+            {
+                foreach( var kv in maps )
+                    if( kv.Value is JsonObject e )
+                        d[kv.Key] = ((string?)e["Mode"] ?? "Missions", (string?)e["Campaign"] ?? "");
+            }
+            else if( (string?)root["Map"] is { Length: > 0 } m ) d[m] = ((string?)root["Mode"] ?? "Missions", (string?)root["Campaign"] ?? "");
+        }
+        catch( Exception ) { /* unreadable: every map in Missions mode */ }
+        return d;
+    }
+
+    private void WritePlayMode(string map, string mode, string campaign)
+    {
+        var all = ReadPlayModes();
+        all[map] = (mode, campaign);
+        var maps = new JsonObject();
+        foreach( var kv in all.OrderBy(k => k.Key) )
+        {
+            var e = new JsonObject { ["Mode"] = kv.Value.Mode };
+            if( kv.Value.Mode == "Campaign" && kv.Value.Campaign.Length > 0 ) e["Campaign"] = kv.Value.Campaign;
+            maps[kv.Key] = e;
+        }
+        string tmp = PlayModePath + ".tmp"; // (DCS never reads half a file)
+        File.WriteAllText(tmp, new JsonObject { ["Maps"] = maps }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(tmp, PlayModePath, true);
+    }
+
+    /// <summary>2026-12-19: the toolbar line -- what the next session flies: map, play mode (campaign), aircraft and start.</summary>
+    private void UpdatePlayLabel()
+    {
+        string map = _catalog?.Map ?? _settings.Map;
+        if( map.Length == 0 ) { labelPlay.Text = "(no map yet)"; return; }
+        var (mode, campaign) = ReadPlayModes().TryGetValue(map, out var v) ? v : ("Missions", "");
+        var nf = ReadNextFlightFields();
+        string start = NfText(nf, "Start", "Land") == "Carrier" ? "from the carrier"
+            : string.Equals(NfText(nf, "LandBaseMap", ""), map, StringComparison.OrdinalIgnoreCase) && NfText(nf, "LandBase", "").Length > 0
+                ? "from " + NfText(nf, "LandBase", "") : "from land";
+        string mission = NfText(nf, "Mission", "");
+        // 2026-12-19 (George): the choice stays until he changes it (a flight no longer uses it up)
+        bool picked = mission.Length > 0 && string.Equals(NfText(nf, "Map", ""), map, StringComparison.OrdinalIgnoreCase);
+        string slot = NfText(nf, "Slot", "");
+        string next = picked ? $"{mission}{(slot.Length > 0 ? " (" + slot + ")" : "")}" : "";
+        // 2026-12-19 (George): a THREAT-FIX return (the Lua: WriteThreatReturn -- By = "Threat fix: <fix> first") -- the fix
+        // mission is flown FIRST, then this one: "Threat SEAD first, then Island Strike Package"
+        if( picked && nf.TryGetValue("ThreatFix", out var tf) && tf is JsonElement tfe && tfe.ValueKind == JsonValueKind.True )
+        {
+            string by = NfText(nf, "By", "");
+            string fix = by.StartsWith("Threat fix: ", StringComparison.Ordinal) ? by["Threat fix: ".Length..] : by;
+            if( fix.EndsWith(" first", StringComparison.Ordinal) ) fix = fix[..^" first".Length];
+            if( fix.Length > 0 ) next = $"{fix} first, then {next}";
+        }
+        labelPlay.Text = $"{map}  \u00B7  {mode} mode{(mode == "Campaign" && campaign.Length > 0 ? " (" + campaign + ")" : "")}" +
+                         (next.Length > 0 ? $"  \u00B7  {next}" : "") +
+                         $"  \u00B7  {NfText(nf, "Aircraft", "FA-18C_hornet")} {start}";
     }
 
     /// <summary>2026-12-18 (George): the PLAYABLE AIRCRAFT -- accumulatedTemplates.json &lt;side&gt;.Clients.&lt;type&gt; holding
@@ -375,7 +632,7 @@ public partial class MainForm : Form
 
     /// <summary>2026-12-12 (George): PLAY changed the catalog (a pick, a side, the place a briefing names) -- the chapters it
     /// touched are rebuilt by themselves. YOUR edits (a mission file, slots, a new Mission Book: the amber banner) wait for
-    /// Build / View.</summary>
+    /// Build.</summary>
     private async Task AutoUpdateBookAsync()
     {
         if( _catalog is null || _cts != null ) return;
@@ -400,7 +657,7 @@ public partial class MainForm : Form
         }
     }
 
-    /// <summary>The Map list: every Data\Catalogs\&lt;Map&gt;.json and the live map; the map shown is selected.</summary>
+    /// <summary>The maps: every Data\Catalogs\&lt;Map&gt;.json and the live map (the View row lists them).</summary>
     private void FillMaps()
     {
         var maps = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -408,14 +665,17 @@ public partial class MainForm : Form
             foreach( string f in Directory.GetFiles(CatalogsDir, "*.json") ) maps.Add(Path.GetFileNameWithoutExtension(f));
         if( _live is { Map.Length: > 0 } ) maps.Add(_live.Map);
         if( _catalog is { Map.Length: > 0 } ) maps.Add(_catalog.Map);
-        _fillingMaps = true;
+        _maps = maps.ToList();
+        _fillingMaps = true; // 2026-12-19: the View row's Map list
         _map.Items.Clear();
-        foreach( string m in maps ) _map.Items.Add(m);
-        if( _catalog != null ) _map.SelectedItem = maps.FirstOrDefault(m => string.Equals(m, _catalog.Map, StringComparison.OrdinalIgnoreCase));
+        foreach( string m in _maps ) _map.Items.Add(m);
+        if( _catalog != null ) _map.SelectedItem = _maps.FirstOrDefault(m => string.Equals(m, _catalog.Map, StringComparison.OrdinalIgnoreCase));
         _fillingMaps = false;
+        FillBooks();
+        UpdatePlayLabel();
     }
 
-    /// <summary>A map picked in the list: its catalog (the live one if DCS loaded that map last -- the newest), remembered.</summary>
+    /// <summary>A map picked (the View row): its catalog (the live one if DCS loaded that map last -- the newest), remembered.</summary>
     private void ShowMap(string map)
     {
         if( _cts != null ) { _status.Text = "Busy -- wait for the current job to finish, or Cancel it."; FillMaps(); return; }
@@ -434,8 +694,8 @@ public partial class MainForm : Form
         if( _catalog != null )
         {
             var st = BookBuilder.StatusOf(BookCatalog!, BookDir);
-            if( !st.Built ) text = $"No {_catalog.Map} book yet -- Build / View makes it.";
-            else if( st.Unknown ) text = $"The {_catalog.Map} book was built by an older Mission Book: it cannot tell what changed since. Build / View it once.";
+            if( !st.Built ) text = $"No {_catalog.Map} book yet -- Build now makes it.";
+            else if( st.Unknown ) text = $"The {_catalog.Map} book was built by an older Mission Book: it cannot tell what changed since. Build it once.";
             else if( st.Stale )
             {
                 var parts = new List<string>();
@@ -541,8 +801,13 @@ public partial class MainForm : Form
     /// <summary>2026-12-08: a long build -- toolbar off, progress bar and Cancel on (and the reverse).</summary>
     private void Busy(bool on)
     {
-        if( _bar != null ) _bar.Enabled = !on;
-        if( MainMenuStrip != null ) MainMenuStrip.Enabled = !on; // (one long job at a time)
+        // 2026-12-19 (George): ALL three rows (View, Next flight, Pages) and the banner's Build button -- the Map / Book lists
+        // stayed live while a book was building (only the Pages row was disabled); one long job at a time
+        foreach( var bar in new ToolStrip?[] { _barView, _barFly, _bar } ) if( bar != null ) bar.Enabled = !on;
+        if( MainMenuStrip != null ) MainMenuStrip.Enabled = !on;
+        _bannerBuild.Enabled = !on;
+        UseWaitCursor = on;           // the wait cursor everywhere (Cancel still clicks)
+        _cancel.Text = on ? "Cancel the build" : "Cancel";
         _progress.Value = 0;
         _progress.Visible = on;
         _cancel.Visible = on;
@@ -559,7 +824,13 @@ public partial class MainForm : Form
             // Follow DCS: when DCS starts a DIFFERENT mission, pick it (picking another one by hand stays until then)
             string? active = threats?.Active?.Mission;
             if( _settings.FollowDcs && active != null && active != _lastActive && _missions.Items.Contains(active) && !Equals(_missions.SelectedItem, active) )
+            {
+                _fillingMissions = true; // (this Intel Update opens below -- the pick itself opens nothing)
                 _missions.SelectedItem = active; // (FillSites resets the site list to "Game's pick")
+                _fillingMissions = false;
+            }
+            if( active != null && active != _lastActive ) // 2026-12-20: its wins so far -- a new one later means it was won now
+                _winBaseline = (active, save.Milestones.GetValueOrDefault(active)?.Count(e => e.Event == "Completed") ?? 0);
             _lastActive = active;
             var m = _catalog.Missions.FirstOrDefault(x => x.Name == _missions.SelectedItem as string);
             if( m is null ) { _status.Text = "Pick a mission in the list first."; return; }
@@ -579,6 +850,7 @@ public partial class MainForm : Form
     /// <summary>2026-12-08: the Site list for the picked mission: "Game's pick", then each candidate site.</summary>
     private void FillSites()
     {
+        _fillingSites = true; // 2026-12-19: filling the list opens no page
         _sites.Items.Clear();
         _sites.Items.Add("Game's pick");
         var m = _catalog?.Missions.FirstOrDefault(x => x.Name == _missions.SelectedItem as string);
@@ -586,6 +858,7 @@ public partial class MainForm : Form
             for( int i = 0; i < m.Sites.Count; i++ ) _sites.Items.Add($"Site {i + 1}: {m.Sites[i].Name}");
         _sites.SelectedIndex = 0;
         _sites.Enabled = _sites.Items.Count > 2;
+        _fillingSites = false;
     }
 
     /// <summary>2026-12-08: watches the Lua's Data folder for Threats.json and the campaign save.</summary>
@@ -608,7 +881,25 @@ public partial class MainForm : Form
         };
         _watcher.Changed += changed;
         _watcher.Created += changed;
+        _watcher.Renamed += (s, e) => changed(s, e); // 2026-12-19 (George): the Lua saves via .tmp + rename -- a rename was never seen
         _watcher.EnableRaisingEvents = true;
+    }
+
+    /// <summary>2026-12-20 (George): Follow DCS -- the mission DCS was flying has a NEW "Completed" milestone in the save
+    /// (written after the safe landing) -> its briefing, as the Briefing button shows it (the chapter rewritten: its Status).
+    /// True if shown.</summary>
+    private async Task<bool> ShowWonBriefingAsync()
+    {
+        var (mission, before) = _winBaseline;
+        if( !_settings.FollowDcs || mission is null || _catalog is null || _cts != null ) return false;
+        int now;
+        try { now = LoadCampaign().save.Milestones.GetValueOrDefault(mission)?.Count(e => e.Event == "Completed") ?? 0; }
+        catch( Exception ) { return false; } // (caught mid-write: the next change looks again)
+        if( now <= before ) return false;
+        _winBaseline = (mission, now);
+        if( _missions.Items.Contains(mission) ) { _fillingMissions = true; _missions.SelectedItem = mission; _fillingMissions = false; }
+        await BuildAsync(mission);
+        return true;
     }
 
     /// <summary>2026-12-08: rebuilds the live page on screen (the Book is pre-mission: not rebuilt).</summary>
@@ -616,7 +907,8 @@ public partial class MainForm : Form
     {
         if( _cts != null ) { _settle.Start(); return; } // a book build is running: refresh after it
         await UpdateKneeboardAsync(); // 2026-12-09: whatever the app shows, the kneeboard follows the mission being flown
-        if( _settings.FollowDcs && _view != View.Book && ActiveMissionChanged() ) { await BuildIntelAsync(quiet: true); return; }
+        // 2026-12-20 (George): a mission DCS starts opens its Intel Update from ANY page (was: not from the book)
+        if( _settings.FollowDcs && ActiveMissionChanged() ) { await BuildIntelAsync(quiet: true); return; }
         if( _view == View.Battlefield ) await BuildBattlefieldAsync(quiet: true);
         else if( _view == View.Intel ) await BuildIntelAsync(quiet: true);
     }
@@ -880,8 +1172,8 @@ public partial class MainForm : Form
                 using var doc = JsonDocument.Parse(File.ReadAllText(NextFlightFile));
                 var r = doc.RootElement;
                 string map = r.TryGetProperty("Map", out var mp) ? mp.GetString() ?? "" : "";
-                bool used = r.TryGetProperty("Used", out _);
-                if( !used && (map.Length == 0 || _catalog == null || map == _catalog.Map) )
+                // 2026-12-19 (George): the tick stays after a flight (the choice is kept until he changes it)
+                if( map.Length == 0 || _catalog == null || map == _catalog.Map )
                 {
                     mission = r.TryGetProperty("Mission", out var mm) ? mm.GetString() ?? "" : "";
                     slot = r.TryGetProperty("Slot", out var ss) ? ss.GetString() ?? "" : "";
@@ -893,10 +1185,61 @@ public partial class MainForm : Form
         catch { /* a page without the script, or the file caught mid-write */ }
     }
 
+    /// <summary>2026-12-19: the page for a map with no book yet.</summary>
+    private async Task ShowNoBookAsync(string map, int missions, string dir)
+    {
+        try
+        {
+            await InitWebAsync();
+            _web.NavigateToString($"<html><body style='font-family:Segoe UI;margin:40px;color:#14233A'><h2>{map} " +
+                $"({missions} missions)</h2><p>No {map} book has been built yet.</p><p><b>Build now</b> (the amber bar above), " +
+                $"or <b>Book &rarr; Build Mission Book</b>, makes it (in its own folder: {dir}).</p></body></html>");
+        }
+        catch( Exception ex ) when( ex is InvalidOperationException or System.Runtime.InteropServices.COMException ) { /* browser not ready */ }
+    }
+
     private async Task ShowAsync(string file)
     {
         await InitWebAsync();
         _web.CoreWebView2.Navigate(new Uri(file).AbsoluteUri);
+    }
+}
+
+/// <summary>2026-12-19 (George): the info bar's look -- a pale band; its buttons always drawn as buttons (white, rounded,
+/// a border; lighter when hovered, darker when pressed) -- a plain ToolStripButton looks like a label until hovered.</summary>
+internal sealed class InfoBarRenderer : ToolStripProfessionalRenderer
+{
+    private static readonly Color Band = Color.FromArgb(232, 236, 242), Line = Color.FromArgb(200, 206, 214),
+        Edge = Color.FromArgb(120, 134, 156), Hover = Color.FromArgb(220, 230, 244), Down = Color.FromArgb(196, 210, 228);
+
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+    {
+        using var b = new SolidBrush(Band);
+        e.Graphics.FillRectangle(b, e.AffectedBounds);
+    }
+
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+    {
+        using var p = new Pen(Line);
+        e.Graphics.DrawLine(p, 0, e.ToolStrip.Height - 1, e.ToolStrip.Width, e.ToolStrip.Height - 1);
+    }
+
+    protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
+    {
+        var r = new Rectangle(1, 1, e.Item.Width - 3, e.Item.Height - 3);
+        using var path = new System.Drawing.Drawing2D.GraphicsPath();
+        const int d = 8; // corner diameter
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var fill = new SolidBrush(!e.Item.Enabled ? Band : e.Item.Pressed ? Down : e.Item.Selected ? Hover : Color.White);
+        using var pen = new Pen(Edge);
+        g.FillPath(fill, path);
+        g.DrawPath(pen, path);
     }
 }
 
