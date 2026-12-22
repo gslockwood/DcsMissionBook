@@ -37,6 +37,16 @@ partial class MainForm
         menuCampaignsCopy = new ToolStripMenuItem();
         menuCampaignsEdit = new ToolStripMenuItem();
         menuCampaignsSep1 = new ToolStripSeparator();
+        menuData = new ToolStripMenuItem(); // 2026-12-21 (George): DATA menu -- back up / restore / reset
+        menuDataSep1 = new ToolStripSeparator();
+        menuDataMissions = new ToolStripMenuItem();
+        menuDataCampaigns = new ToolStripMenuItem();
+        menuDataBackupNow = new ToolStripMenuItem();
+        menuDataRestore = new ToolStripMenuItem();
+        menuResetBackup = new ToolStripMenuItem();
+        menuResetMission = new ToolStripMenuItem();
+        menuResetCampaign = new ToolStripMenuItem();
+        menuResetNextFlight = new ToolStripMenuItem();
         menuCampaignsFolder = new ToolStripMenuItem();
         menuHelp = new ToolStripMenuItem();
         menuHelpAbout = new ToolStripMenuItem();
@@ -50,15 +60,19 @@ partial class MainForm
         labelPlay = new ToolStripLabel();
         buttonNextSession = new ToolStripButton();
         _bar = new ClickThroughToolStrip();
-        buttonContents = new ToolStripButton();
-        buttonBattlefield = new ToolStripButton();
+        buttonContents = new GreenFlashSoftware.WinForms.ToggleButton(); // 2026-12-21 (George): a toggle (ON = the view shown)
+        hostContents = new ToolStripControlHost(buttonContents);
+        buttonBattlefield = new GreenFlashSoftware.WinForms.ToggleButton(); // 2026-12-21 (George): a toggle (ON = the view shown)
+        hostBattlefield = new ToolStripControlHost(buttonBattlefield);
         barSep2 = new ToolStripSeparator();
         labelMission = new ToolStripLabel();
         _missions = new ToolStripComboBox();
         labelSite = new ToolStripLabel();
         _sites = new ToolStripComboBox();
-        buttonIntel = new ToolStripButton();
-        buttonChapter = new ToolStripButton();
+        buttonIntel = new GreenFlashSoftware.WinForms.ToggleButton(); // 2026-12-21 (George): a toggle (ON = the view shown)
+        hostIntel = new ToolStripControlHost(buttonIntel);
+        buttonChapter = new GreenFlashSoftware.WinForms.ToggleButton(); // 2026-12-21 (George): a toggle (ON = the view shown)
+        hostChapter = new ToolStripControlHost(buttonChapter);
         stripStatus = new StatusStrip();
         _status = new ToolStripStatusLabel();
         _progress = new ToolStripProgressBar();
@@ -89,7 +103,7 @@ partial class MainForm
         //
         // menuMain
         //
-        menuMain.Items.AddRange(new ToolStripItem[] { menuFile, menuBook, menuCampaigns, menuHelp });
+        menuMain.Items.AddRange(new ToolStripItem[] { menuFile, menuBook, menuCampaigns, menuData, menuHelp });
         menuMain.Name = "menuMain";
         menuMain.TabIndex = 4;
         //
@@ -159,6 +173,39 @@ partial class MainForm
         menuCampaignsFolder.Text = "Open the campaigns &folder";
         menuCampaignsFolder.Click += menuCampaignsFolder_Click;
         //
+        // menuData -- 2026-12-21 (George): DATA -- Missions (one mission) and Campaigns (the whole campaign save)
+        //
+        menuData.DropDownItems.AddRange(new ToolStripItem[] { menuResetBackup, menuDataSep1, menuDataMissions, menuDataCampaigns });
+        menuData.Name = "menuData";
+        menuData.Text = "&Data";
+        menuDataSep1.Name = "menuDataSep1";
+        menuDataMissions.DropDownItems.AddRange(new ToolStripItem[] { menuResetMission, menuResetNextFlight });
+        menuDataMissions.Name = "menuDataMissions";
+        menuDataMissions.Text = "&Missions";
+        menuDataCampaigns.DropDownItems.AddRange(new ToolStripItem[] { menuDataBackupNow, menuDataRestore, menuResetCampaign });
+        menuDataCampaigns.Name = "menuDataCampaigns";
+        menuDataCampaigns.Text = "&Campaigns";
+        menuDataBackupNow.Name = "menuDataBackupNow";
+        menuDataBackupNow.Text = "&Back up the save now";
+        menuDataBackupNow.Click += menuDataBackupNow_Click;
+        menuDataRestore.Name = "menuDataRestore";
+        menuDataRestore.Text = "&Restore a backup...";
+        menuDataRestore.Click += menuDataRestore_Click;
+        menuResetBackup.Checked = true;
+        menuResetBackup.CheckOnClick = true;
+        menuResetBackup.CheckState = CheckState.Checked;
+        menuResetBackup.Name = "menuResetBackup";
+        menuResetBackup.Text = "Back up &first (a dated .bak copy before any change)";
+        menuResetMission.Name = "menuResetMission";
+        menuResetMission.Text = "Reset the &mission picked...";
+        menuResetMission.Click += menuResetMission_Click;
+        menuResetCampaign.Name = "menuResetCampaign";
+        menuResetCampaign.Text = "Reset the &campaign shown...";
+        menuResetCampaign.Click += menuResetCampaign_Click;
+        menuResetNextFlight.Name = "menuResetNextFlight";
+        menuResetNextFlight.Text = "Clear the &next-flight choice...";
+        menuResetNextFlight.Click += menuResetNextFlight_Click;
+        //
         // menuHelp
         //
         menuHelp.DropDownItems.AddRange(new ToolStripItem[] { menuHelpAbout });
@@ -172,7 +219,7 @@ partial class MainForm
         //
         _bar.GripStyle = ToolStripGripStyle.Hidden;
         _bar.ImageScalingSize = new Size(16, 16);
-        _bar.Items.AddRange(new ToolStripItem[] { labelMission, _missions, labelSite, _sites, buttonChapter, buttonIntel }); // 2026-12-19: row 3, ONE mission
+        _bar.Items.AddRange(new ToolStripItem[] { labelMission, _missions, labelSite, _sites, hostChapter, hostIntel }); // 2026-12-19: row 3, ONE mission
         _bar.Name = "_bar";
         _bar.Padding = new Padding(6, 4, 6, 4);
         _bar.TabIndex = 2;
@@ -180,7 +227,7 @@ partial class MainForm
         // _barView -- 2026-12-19 (George): row 1, VIEW: what the window shows (never your next flight)
         //
         _barView.GripStyle = ToolStripGripStyle.Hidden;
-        _barView.Items.AddRange(new ToolStripItem[] { labelMap, _map, labelBook, _book, barSep2, buttonContents, buttonBattlefield });
+        _barView.Items.AddRange(new ToolStripItem[] { labelMap, _map, labelBook, _book, barSep2, hostContents, hostBattlefield });
         _barView.Name = "_barView";
         _barView.Padding = new Padding(6, 4, 6, 4);
         _barView.TabIndex = 5;
@@ -219,12 +266,18 @@ partial class MainForm
         buttonNextSession.ToolTipText = "This map's play mode and campaign, your aircraft and where it starts (from the next mission load)";
         buttonNextSession.Click += buttonNextSession_Click;
         buttonContents.Name = "buttonContents";
+        buttonContents.AutoSize = true;
+        buttonContents.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        hostContents.Margin = new Padding(3, 2, 3, 2);
         buttonContents.Text = "Contents";
-        buttonContents.ToolTipText = "The book's table of contents (the book chosen in the View row)";
+        hostContents.ToolTipText = "The book's table of contents (the book chosen in the View row)";
         buttonContents.Click += buttonContents_Click;
         buttonBattlefield.Name = "buttonBattlefield";
+        buttonBattlefield.AutoSize = true;
+        buttonBattlefield.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        hostBattlefield.Margin = new Padding(3, 2, 3, 2);
         buttonBattlefield.Text = "Battlefield Summary";
-        buttonBattlefield.ToolTipText = "The war now: every mission's progress, what covers it, what to do first (live while DCS runs)";
+        hostBattlefield.ToolTipText = "The war now: every mission's progress, what covers it, what to do first (live while DCS runs)";
         buttonBattlefield.Click += buttonBattlefield_Click;
         barSep2.Name = "barSep2";
         labelMission.Name = "labelMission";
@@ -242,12 +295,18 @@ partial class MainForm
         _sites.Size = new Size(220, 23);
         _sites.SelectedIndexChanged += _sites_SelectedIndexChanged;
         buttonIntel.Name = "buttonIntel";
+        buttonIntel.AutoSize = true;
+        buttonIntel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        hostIntel.Margin = new Padding(3, 2, 3, 2);
         buttonIntel.Text = "Intel Update";
-        buttonIntel.ToolTipText = "The picked mission's current status: its site, targets left, threats near it, airfields";
+        hostIntel.ToolTipText = "The picked mission's current status: its site, targets left, threats near it, airfields";
         buttonIntel.Click += buttonIntel_Click;
         buttonChapter.Name = "buttonChapter";
+        buttonChapter.AutoSize = true;
+        buttonChapter.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        hostChapter.Margin = new Padding(3, 2, 3, 2);
         buttonChapter.Text = "Briefing";
-        buttonChapter.ToolTipText = "The picked mission's briefing: its Mission Book chapter (what the mission is; rewritten from the catalog)";
+        hostChapter.ToolTipText = "The picked mission's briefing: its Mission Book chapter (what the mission is; rewritten from the catalog)";
         buttonChapter.Click += buttonChapter_Click;
         //
         // stripStatus
@@ -368,6 +427,16 @@ partial class MainForm
     private ToolStripMenuItem menuCampaignsEdit;
     private ToolStripSeparator menuCampaignsSep1;
     private ToolStripMenuItem menuCampaignsFolder;
+    private ToolStripMenuItem menuData;
+    private ToolStripSeparator menuDataSep1;
+    private ToolStripMenuItem menuDataMissions;
+    private ToolStripMenuItem menuDataCampaigns;
+    private ToolStripMenuItem menuDataBackupNow;
+    private ToolStripMenuItem menuDataRestore;
+    private ToolStripMenuItem menuResetBackup;
+    private ToolStripMenuItem menuResetMission;
+    private ToolStripMenuItem menuResetCampaign;
+    private ToolStripMenuItem menuResetNextFlight;
     private ToolStripMenuItem menuHelp;
     private ToolStripMenuItem menuHelpAbout;
     private ClickThroughToolStrip _bar;
@@ -380,15 +449,19 @@ partial class MainForm
     private ToolStripLabel labelFly;
     private ToolStripLabel labelPlay;
     private ToolStripButton buttonNextSession;
-    private ToolStripButton buttonContents;
-    private ToolStripButton buttonBattlefield;
+    private GreenFlashSoftware.WinForms.ToggleButton buttonContents;
+    private ToolStripControlHost hostContents;
+    private GreenFlashSoftware.WinForms.ToggleButton buttonBattlefield;
+    private ToolStripControlHost hostBattlefield;
     private ToolStripSeparator barSep2;
     private ToolStripLabel labelMission;
     private ToolStripComboBox _missions;
     private ToolStripLabel labelSite;
     private ToolStripComboBox _sites;
-    private ToolStripButton buttonIntel;
-    private ToolStripButton buttonChapter;
+    private GreenFlashSoftware.WinForms.ToggleButton buttonIntel;
+    private ToolStripControlHost hostIntel;
+    private GreenFlashSoftware.WinForms.ToggleButton buttonChapter;
+    private ToolStripControlHost hostChapter;
     private StatusStrip stripStatus;
     private ToolStripStatusLabel _status;
     private ToolStripProgressBar _progress;

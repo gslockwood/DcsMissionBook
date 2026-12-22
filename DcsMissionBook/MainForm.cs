@@ -30,7 +30,10 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     private bool _catalogChanged; // 2026-12-08: DCS rewrote MissionCatalog.json -> reload it at the next settle tick
     private bool _saveChanged;    // 2026-12-16 (George): DCS wrote the campaign save (a win, a landing) -> the book's Status updates
     private enum View { None, Book, Battlefield, Intel }
-    private View _view = View.None;
+    // 2026-12-21 (George): what is shown -- setting it lights that view's toggle button (SyncViewButtons)
+    private View _viewNow = View.None;
+    private View _view { get => _viewNow; set { _viewNow = value; SyncViewButtons(); } }
+    private GreenFlashSoftware.WinForms.ToggleButton[] _viewButtons = Array.Empty<GreenFlashSoftware.WinForms.ToggleButton>();
     private CancellationTokenSource? _cts;
     private MissionCatalog? _catalog;
     // 2026-12-11: one catalog per map (Data\Catalogs\<Map>.json, the Lua writes it beside the live one) and one book per
@@ -83,6 +86,9 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     public MainForm()
     {
         InitializeComponent(); // 2026-12-17: menus, toolbar, banner, browser pane, status bar (MainForm.Designer.cs)
+        // 2026-12-21 (George): the VIEW toggle buttons -- one shared Click turns the clicked one ON and every other one off
+        _viewButtons = new[] { buttonContents, buttonBattlefield, buttonIntel, buttonChapter };
+        foreach( var b in _viewButtons ) b.Click += ViewButton_Click;
         Text = "DCS Mission Book - " + (typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "?"); // 2026-12-11: the csproj <Version>
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); // 2026-12-09: MissionBook.ico (the exe's icon)
         _builder = new BookBuilder(new HtmlBookRenderer(), _images, _overview);
@@ -157,6 +163,26 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         await BuildIntelAsync();
     }
     private async void buttonContents_Click(object? sender, EventArgs e) => await ShowContentsAsync();
+
+    /// <summary>2026-12-21 (George): the shared Click of the view buttons -- the clicked one ON, every other one off.</summary>
+    private void ViewButton_Click(object? sender, EventArgs e) => SetViewButton(sender as GreenFlashSoftware.WinForms.ToggleButton);
+    private void SetViewButton(GreenFlashSoftware.WinForms.ToggleButton? on)
+    {
+        foreach( var b in _viewButtons ) b.On = b == on;
+    }
+    /// <summary>2026-12-21 (George): what the window shows -> its button ON. Called whenever _view is set (every page the
+    /// CODE opens: Follow DCS, a mission picked, a won briefing...) and after every page load (links inside the pages).</summary>
+    private void SyncViewButtons()
+    {
+        string file = Path.GetFileNameWithoutExtension(_web.CoreWebView2?.Source is string s && Uri.TryCreate(s, UriKind.Absolute, out var u) ? u.LocalPath : "");
+        SetViewButton(_viewNow switch
+        {
+            View.Battlefield => buttonBattlefield,
+            View.Intel       => buttonIntel,
+            View.Book        => file == BookBuilder.MasterName ? buttonContents : buttonChapter,
+            _                => null
+        });
+    }
 
     // 2026-12-19 (George): CAMPAIGNS menu -- the campaign files of the map shown; "the campaign shown" = the one in the Book
     // list (Missions shown: those items are greyed). Moved from the launcher (New / Edit campaign).
@@ -953,11 +979,8 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     private (CampaignSave save, ThreatSnapshot? threats) LoadCampaign(MissionCatalog cat)
     {
         string dir = DataDir;
-        string campaign = string.Concat(cat.Campaign.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
         // 2026-12-11: play modes -- the catalog names the save (Saves\<map>\<campaign>\<Mode>.json); Practice has none
-        string savePath = !string.IsNullOrEmpty(cat.SaveFile)
-            ? Path.Combine(dir, cat.SaveFile.Replace('/', Path.DirectorySeparatorChar))
-            : Path.Combine(dir, $"Persistence_{cat.Map}_{campaign}.json");
+        string savePath = SavePathFor(cat); // 2026-12-21: one place (Reset uses it too)
         var save = cat.Mode == "Practice" || !File.Exists(savePath) ? new CampaignSave() : CampaignSave.Load(savePath);
         string threatsPath = Path.Combine(dir, "Threats.json");
         ThreatSnapshot? threats = File.Exists(threatsPath) ? ThreatSnapshot.Load(threatsPath) : null;
@@ -1108,7 +1131,109 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         await _web.EnsureCoreWebView2Async(env);
         // 2026-12-12 (George): "fly this next" -- a chapter's slot radio button -> NextFlight.json; each page shows the choice
         _web.CoreWebView2.WebMessageReceived += OnWebMessage;
-        _web.CoreWebView2.NavigationCompleted += (_, _) => _ = ShowNextFlightAsync();
+        _web.CoreWebView2.NavigationCompleted += (_, _) => { SyncViewButtons(); _ = ShowNextFlightAsync(); }; // 2026-12-21: + the view buttons
+    }
+
+    /// <summary>2026-12-21: the campaign save the catalog names (Saves\<map>\<campaign>\<Mode>.json), else the old name.</summary>
+    private string SavePathFor(MissionCatalog cat)
+    {
+        string campaign = string.Concat(cat.Campaign.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_'));
+        return !string.IsNullOrEmpty(cat.SaveFile)
+            ? Path.Combine(DataDir, cat.SaveFile.Replace('/', Path.DirectorySeparatorChar))
+            : Path.Combine(DataDir, $"Persistence_{cat.Map}_{campaign}.json");
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // 2026-12-21 (George): the DATA menu -- one mission, the whole campaign, or the next-flight choice. "Back up first"
+    // (ticked by default): a copy beside the file, <file>.<yyyyMMdd-HHmmss>.bak. DCS holds the save while a mission is
+    // loaded and would write it back -- the confirmation says so.
+    // ---------------------------------------------------------------------------------------------------------------
+    private bool ConfirmReset(string what)
+    {
+        bool dcs = System.Diagnostics.Process.GetProcessesByName("DCS").Length > 0;
+        string text = what + (menuResetBackup.Checked ? "\n\nA dated .bak copy is made first." : "\n\nNO backup is made (Back up first is off).")
+            + (dcs ? "\n\nDCS is running: be sure NO mission is loaded (DCS would write the old data back)." : "");
+        return MessageBox.Show(this, text, "Reset", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) == DialogResult.OK;
+    }
+
+    /// <summary>The dated copy (when Back up first is ticked); false: the copy failed (nothing is reset).</summary>
+    private bool BackUp(string path)
+    {
+        if( !menuResetBackup.Checked || !File.Exists(path) ) return true;
+        try { File.Copy(path, $"{path}.{DateTime.Now:yyyyMMdd-HHmmss}.bak"); return true; }
+        catch( Exception ex ) { MessageBox.Show(this, "Backup failed -- nothing reset:\n" + ex.Message, "Reset"); return false; }
+    }
+
+    private async void menuResetMission_Click(object? sender, EventArgs e)
+    {
+        if( _catalog is null || _missions.SelectedItem is not string mission ) { _status.Text = "Pick a mission first (Mission list)."; return; }
+        string path = SavePathFor(_catalog);
+        if( !File.Exists(path) ) { _status.Text = $"No save for this campaign -- '{mission}' has nothing to reset."; return; }
+        if( !ConfirmReset($"Reset '{mission}' in the {_catalog.Map} campaign '{_catalog.Campaign}'?\n\nIts won / in-progress status, " +
+                "milestones, pilot records and chosen place are cleared, so it can be flown again. Destroyed targets STAY destroyed.") ) return;
+        if( !BackUp(path) ) return;
+        try
+        {
+            var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            int removed = 0;
+            foreach( string key in new[] { "Missions", "Progress", "Milestones", "PicksDone", "Sites", "Played" } )
+                if( root[key] is JsonObject o && o.Remove(mission) ) removed++;
+            if( root["Played"] is JsonObject played ) // Played: pilot -> mission -> record
+                foreach( var pilot in played.Select(kv => kv.Value).OfType<JsonObject>().ToList() )
+                    if( pilot.Remove(mission) ) removed++;
+            File.WriteAllText(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            _status.Text = removed > 0 ? $"'{mission}' reset ({removed} entries cleared)." : $"'{mission}' had nothing saved -- unchanged.";
+            await BuildAsync(null); // its chapter changes (fly-next choices back)
+        }
+        catch( Exception ex ) { MessageBox.Show(this, "Reset failed:\n" + ex.Message, "Reset"); }
+    }
+
+    private async void menuResetCampaign_Click(object? sender, EventArgs e)
+    {
+        if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
+        string path = SavePathFor(_catalog);
+        if( !File.Exists(path) ) { _status.Text = "This campaign has no save -- it is already at the start."; return; }
+        if( !ConfirmReset($"Start the {_catalog.Map} campaign '{_catalog.Campaign}' OVER?\n\nIts save is deleted: every mission, " +
+                "destroyed target and captured base goes back to the start at the next mission load.") ) return;
+        if( !BackUp(path) ) return;
+        try { File.Delete(path); _status.Text = $"Campaign '{_catalog.Campaign}' reset."; await BuildAsync(null); }
+        catch( Exception ex ) { MessageBox.Show(this, "Reset failed:\n" + ex.Message, "Reset"); }
+    }
+
+    /// <summary>2026-12-21 (George): Data > Campaigns > Back up the save now -- a dated copy, nothing else changes (safe
+    /// mid-mission: the Lua saves by .tmp + rename, so the copy is the last complete save).</summary>
+    private void menuDataBackupNow_Click(object? sender, EventArgs e)
+    {
+        if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
+        string path = SavePathFor(_catalog);
+        if( !File.Exists(path) ) { _status.Text = "This campaign has no save yet -- nothing to back up."; return; }
+        try { string bak = $"{path}.{DateTime.Now:yyyyMMdd-HHmmss}.bak"; File.Copy(path, bak); _status.Text = "Backed up: " + Path.GetFileName(bak); }
+        catch( Exception ex ) { MessageBox.Show(this, "Backup failed:\n" + ex.Message, "Back up"); }
+    }
+
+    /// <summary>2026-12-21 (George): Data > Campaigns > Restore a backup -- a .bak of THIS campaign's save becomes the live
+    /// save (the current one backed up first, if ticked).</summary>
+    private async void menuDataRestore_Click(object? sender, EventArgs e)
+    {
+        if( _catalog is null ) { _status.Text = "Load a catalog first."; return; }
+        string path = SavePathFor(_catalog);
+        using var dlg = new OpenFileDialog { Title = $"Restore the {_catalog.Map} campaign '{_catalog.Campaign}' from a backup",
+            InitialDirectory = Path.GetDirectoryName(path), Filter = $"Backups of {Path.GetFileName(path)}|{Path.GetFileName(path)}.*.bak|All backups (*.bak)|*.bak" };
+        if( dlg.ShowDialog(this) != DialogResult.OK ) return;
+        if( !ConfirmReset($"Restore the {_catalog.Map} campaign '{_catalog.Campaign}' from\n{Path.GetFileName(dlg.FileName)}?\n\n" +
+                "The whole campaign goes back to that backup (every mission, target and base).") ) return;
+        if( !BackUp(path) ) return;
+        try { File.Copy(dlg.FileName, path, overwrite: true); _status.Text = "Restored from " + Path.GetFileName(dlg.FileName) + "."; await BuildAsync(null); }
+        catch( Exception ex ) { MessageBox.Show(this, "Restore failed:\n" + ex.Message, "Restore"); }
+    }
+
+    private void menuResetNextFlight_Click(object? sender, EventArgs e)
+    {
+        if( !File.Exists(NextFlightFile) ) { _status.Text = "No next-flight choice to clear."; return; }
+        if( !ConfirmReset("Clear the next-flight choice (mission, slot, loadout, start)?") ) return;
+        if( !BackUp(NextFlightFile) ) return;
+        try { File.Delete(NextFlightFile); _status.Text = "Next-flight choice cleared."; _ = ShowNextFlightAsync(); }
+        catch( Exception ex ) { MessageBox.Show(this, "Clear failed:\n" + ex.Message, "Reset"); }
     }
 
     /// <summary>2026-12-12: Saved Games\DCS\GreenFlashSoftware\NextFlight.json { Map, Mission, Slot, Chosen } -- read by
