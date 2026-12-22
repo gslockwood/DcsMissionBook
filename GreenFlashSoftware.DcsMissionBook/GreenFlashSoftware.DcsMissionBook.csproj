@@ -8,8 +8,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>GreenFlashSoftware.DcsMissionBook</RootNamespace>
     <AssemblyName>GreenFlashSoftware.DcsMissionBook</AssemblyName>
-    <Company>GreenFlashSoftware</Company>
     <Product>DCS Mission Book</Product>
+    <!-- 2026-12-21 (George): the same licence block in every Green Flash Software project (LICENSE + NOTICE at the repo root) -->
+    <Authors>GSLockwood</Authors>
+    <Company>Green Flash Software</Company>
+    <Copyright>Copyright © 2026 Green Flash Software (GSLockwood). Licensed under the Apache License 2.0.</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/gslockwood/DcsMissionBook</RepositoryUrl>
     <Version>0.1.0.0</Version>
     <UseWindowsForms>true</UseWindowsForms> <!-- System.Drawing (Bitmap) for marking the images -->
   </PropertyGroup>

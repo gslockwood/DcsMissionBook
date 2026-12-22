@@ -12,12 +12,16 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>DcsMissionBook</RootNamespace>
     <AssemblyName>DCS Mission Book</AssemblyName> <!-- 2026-12-13: naming rule: "DCS" + a space + the name, title and exe alike -->
-    <Company>GreenFlashSoftware</Company>
     <Product>DCS Mission Book</Product>
+    <!-- 2026-12-21 (George): the same licence block in every Green Flash Software project (LICENSE + NOTICE at the repo root) -->
+    <Authors>GSLockwood</Authors>
+    <Company>Green Flash Software</Company>
+    <Copyright>Copyright © 2026 Green Flash Software (GSLockwood). Licensed under the Apache License 2.0.</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/gslockwood/DcsMissionBook</RepositoryUrl>
     <Version>2.3.0</Version>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <ApplicationIcon>MissionBook.ico</ApplicationIcon> <!-- 2026-12-09: the exe / taskbar / window icon -->
-    <Copyright>© 2026 GreenFlashSoftware</Copyright>
     <Description>The DynamicTheatre campaign's Mission Book, Battlefield and Intel Update for DCS World.</Description>
   </PropertyGroup>
 
