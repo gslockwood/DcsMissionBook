@@ -1,6 +1,6 @@
 @echo off
 rem ---------------------------------------------------------------------------------------------
-rem BuildRelease.bat  (D:\repos\DcsMissionBook\)
+rem BuildRelease.bat  (D:\repos\DCS\DcsMissionBook\)
 rem 2026-12-09 (George): rebuilds the whole solution in RELEASE -- the library and the app -- which also publishes
 rem both standalones (the app's csproj does that after a Release build):
 rem   publish\self-contained\DCS Mission Book.exe        (.NET included)

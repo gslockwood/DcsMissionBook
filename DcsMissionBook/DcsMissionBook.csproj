@@ -54,7 +54,7 @@
   <ItemGroup>
     <ProjectReference Include="..\GreenFlashSoftware.DcsMissionBook\GreenFlashSoftware.DcsMissionBook.csproj" />
     <Reference Include="GreenFlashSoftware.WinForms"> <!-- 2026-12-19: SelfPositioningForm (a built DLL, shared by the apps) -->
-      <HintPath>..\..\CommonGFSLibraries\GreenFlashSoftware.WinForms.dll</HintPath>
+      <HintPath>..\..\..\CommonGFSLibraries\GreenFlashSoftware.WinForms.dll</HintPath>
     </Reference>
   </ItemGroup>
   
