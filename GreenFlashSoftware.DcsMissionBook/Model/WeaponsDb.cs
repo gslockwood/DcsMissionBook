@@ -57,6 +57,24 @@ public sealed class WeaponsDb
     private string Label(string clsid) =>
         _byClsid.TryGetValue(clsid, out var i) ? (i.Weapon ?? i.Name ?? clsid) : clsid;
 
+    /// <summary>2026-12-24 (George): a LASER-GUIDED weapon by DCS's names -- Paveway / LJDAM bombs, Maverick E / L, laser
+    /// rockets and missiles; not the pods (designator, spot tracker, recon).</summary>
+    private static readonly System.Text.RegularExpressions.Regex LaserWeapon = new(
+        @"GBU-(10|12|16|24|27|28|54)(?!\d)|AGM-65[EL]|Laser[ -]guided|Laser ASM|Semi-Act Laser|LGB|APKWS",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>2026-12-24: does this loadout carry a laser-guided weapon (the page's laser code box is off without one)?</summary>
+    public bool HasLaserWeapon(LoadoutEntry l) => l.Pylons.Any(p =>
+        _byClsid.TryGetValue(p.CLSID, out var i) && LaserWeapon.IsMatch((i.Name ?? "") + " | " + (i.Weapon ?? "")));
+
+    /// <summary>2026-12-25 (George): a HARPOON by DCS's names (AGM-84A / D) -- not the SLAMs ("AGM-84E Harpoon/SLAM").</summary>
+    private static readonly System.Text.RegularExpressions.Regex HarpoonWeapon = new(
+        @"AGM-84[AD](?!\w)|agm84d", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>2026-12-25: does this loadout carry Harpoons (the page's "Two Harpoons per order" box is off without them)?</summary>
+    public bool HasHarpoon(LoadoutEntry l) => l.Pylons.Any(p =>
+        _byClsid.TryGetValue(p.CLSID, out var i) && HarpoonWeapon.IsMatch((i.Name ?? "") + " | " + (i.Weapon ?? "")));
+
     /// <summary>"4 x AGM-65E, 2 x AIM-9L, AN/ASQ-228 ..." -- the same weapon on several pylons is added up (pylon order).</summary>
     public string Summary(LoadoutEntry l) => string.Join(", ", SummaryLines(l));
 

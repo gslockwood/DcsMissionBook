@@ -29,6 +29,7 @@ partial class NextFlightForm
         radioLand = new RadioButton();
         comboLandBase = new ComboBox();
         radioCarrier = new RadioButton();
+        comboCarrier = new ComboBox(); // 2026-12-23 (George): which carrier
         labelNote = new Label();
         buttonOk = new Button();
         buttonCancel = new Button();
@@ -131,7 +132,7 @@ partial class NextFlightForm
         //
         // groupSpawn
         //
-        groupSpawn.Controls.AddRange(new Control[] { labelAircraft, comboAircraft, radioLand, comboLandBase, radioCarrier });
+        groupSpawn.Controls.AddRange(new Control[] { labelAircraft, comboAircraft, radioLand, comboLandBase, radioCarrier, comboCarrier });
         groupSpawn.Location = new Point(12, 206);
         groupSpawn.Name = "groupSpawn";
         groupSpawn.Size = new Size(496, 118);
@@ -184,6 +185,14 @@ partial class NextFlightForm
         radioCarrier.TabStop = true;
         radioCarrier.Text = "Carrier";
         radioCarrier.UseVisualStyleBackColor = true;
+        //
+        // comboCarrier -- 2026-12-23 (George): which of our side's carriers (BasicCarrier chiefs of the map)
+        //
+        comboCarrier.DropDownStyle = ComboBoxStyle.DropDownList;
+        comboCarrier.Location = new Point(96, 86);
+        comboCarrier.Name = "comboCarrier";
+        comboCarrier.Size = new Size(280, 23);
+        comboCarrier.TabIndex = 5;
         //
         // labelNote
         //
@@ -265,6 +274,7 @@ partial class NextFlightForm
     private RadioButton radioLand;
     private ComboBox comboLandBase;
     private RadioButton radioCarrier;
+    private ComboBox comboCarrier;
     private Label labelNote;
     private Button buttonOk;
     private Button buttonCancel;

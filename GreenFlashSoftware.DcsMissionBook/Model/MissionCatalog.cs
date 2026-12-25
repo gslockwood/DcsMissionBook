@@ -274,10 +274,34 @@ public sealed class MissionEntry
     public SiteEntry? AreaSiteMade => _area;
     private SiteEntry? _area;
     public AgentInfo? Agent { get; set; }
+    /// <summary>2026-12-23 (George): a laser mission (an agent or a drone designator) -- its page offers the laser code.</summary>
+    public bool Laser { get; set; }
+    /// <summary>2026-12-24 (George): the mission's own wingman default (its Wingman key, else the DCS option).</summary>
+    public bool Wingman { get; set; }
+    /// <summary>2026-12-24: false = no AI wingman offered (a floor objective: he cannot aim at one apartment).</summary>
+    public bool WingmanOk { get; set; } = true;
+    /// <summary>2026-12-25 (George): the mission's own choices -- each a group box with radio buttons on its page.</summary>
+    public List<MissionChoice> Choices { get; set; } = new();
     /// <summary>2026-12-09: what the briefing map draws beyond the sites -- routes, zones, threat rings (null = none).</summary>
     public MissionMap? Map { get; set; }
     /// <summary>Kinds of threat to expect (static: "SAM", "Interceptors", "AAA" ...) -- never their status.</summary>
     public List<string> ThreatKinds { get; set; } = new();
+}
+
+/// <summary>2026-12-25 (George): one choice of a mission (its Lua's Choices), e.g. who rides in Marked Car's other vehicles.</summary>
+public sealed class MissionChoice
+{
+    public string Key { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Default { get; set; } = "";
+    public List<MissionChoiceOption> Options { get; set; } = new();
+}
+
+public sealed class MissionChoiceOption
+{
+    public string Value { get; set; } = "";
+    public string Text { get; set; } = "";
+    public string Note { get; set; } = "";
 }
 
 public sealed class BookText

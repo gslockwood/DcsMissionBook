@@ -507,7 +507,8 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
             m => modes.TryGetValue(m, out var v) ? v : ("Missions", ""),
             m => { try { return CampaignPlan.List(GslRoot.Find(), m); } catch( Exception ) { return new List<string>(); } },
             BasesFor, NfText(nf, "LandBase", ""), NfText(nf, "LandBaseMap", ""), NfText(nf, "Start", "Land"),
-            ReadUniversalAircraft(), NfText(nf, "Side", "blue"), NfText(nf, "Aircraft", "FA-18C_hornet"));
+            ReadUniversalAircraft(), NfText(nf, "Side", "blue"), NfText(nf, "Aircraft", "FA-18C_hornet"),
+            CarriersFor, NfText(nf, "Carrier", ""), NfText(nf, "CarrierMap", "")); // 2026-12-23: which carrier
         if( dlg.ShowDialog(this) != DialogResult.OK ) return;
         try
         {
@@ -516,6 +517,8 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
             if( dlg.LandBase.Length > 0 ) { nf2["LandBase"] = dlg.LandBase; nf2["LandBaseMap"] = dlg.Map; }
             else { nf2.Remove("LandBase"); nf2.Remove("LandBaseMap"); }
             nf2["Start"] = dlg.Start;
+            if( dlg.Start == "Carrier" && dlg.Carrier.Length > 0 ) { nf2["Carrier"] = dlg.Carrier; nf2["CarrierMap"] = dlg.Map; }
+            else { nf2.Remove("Carrier"); nf2.Remove("CarrierMap"); } // 2026-12-23: none = the side's default carrier
             nf2["Side"] = dlg.Side;
             nf2["Aircraft"] = dlg.Aircraft;
             WriteNextFlightFields(nf2);
@@ -539,9 +542,61 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         await SwitchBookAsync(want);
     }
 
+    /// <summary>2026-12-24: a NextFlight.json field that is an object, as an editable copy (empty when missing).</summary>
+    private static JsonObject NfObject(Dictionary<string, object?> nf, string key) =>
+        nf.TryGetValue(key, out var v) && v is JsonElement { ValueKind: JsonValueKind.Object } el
+            && JsonNode.Parse(el.GetRawText()) is JsonObject o ? o : new JsonObject();
+
     private static string NfText(Dictionary<string, object?> nf, string key, string def) =>
         nf.TryGetValue(key, out var v) && v is JsonElement el && el.ValueKind == JsonValueKind.String ? el.GetString() ?? def
-        : v as string ?? def;
+        : v is JsonElement num && num.ValueKind == JsonValueKind.Number ? num.GetRawText() // 2026-12-23: e.g. "LaserCode": 1688
+        : v is int i ? i.ToString() : v as string ?? def;
+
+    /// <summary>2026-12-23 (George): every valid carrier of a side = BasicCarrier.lua's CARRIER_CONFIGS (Name, Side; Jets = false
+    /// = no jets, e.g. the LHA / LHD) -- shown "CVN-75 Harry S. Truman  [CVN_75]"; the Lua gives the player's carrier that type.
+    /// 2026-12-23: only the types THIS DCS has (UnitTypes.json, <see cref="InstalledUnitTypes"/>).</summary>
+    private List<string> CarriersFor(string map, string side)
+    {
+        try
+        {
+            string file = Path.Combine(GslRoot.Find(), "BasicCarrier.lua");
+            if( !File.Exists(file) ) return new();
+            HashSet<string>? installed = InstalledUnitTypes();
+            var list = new List<string>();
+            foreach( System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(file),
+                @"\[""(\w+)""\]\s*=\s*\{([^}]*)\}") )
+            {
+                string body = m.Groups[2].Value;
+                string? name = System.Text.RegularExpressions.Regex.Match(body, @"Name\s*=\s*""([^""]+)""") is { Success: true } n ? n.Groups[1].Value : null;
+                string? sd = System.Text.RegularExpressions.Regex.Match(body, @"Side\s*=\s*""(\w+)""") is { Success: true } s ? s.Groups[1].Value : null;
+                if( name is null || !string.Equals(sd, side, StringComparison.OrdinalIgnoreCase) ) continue;
+                if( System.Text.RegularExpressions.Regex.IsMatch(body, @"Jets\s*=\s*false") ) continue;
+                if( installed != null && !installed.Contains(m.Groups[1].Value) ) continue; // 2026-12-23: not in this DCS
+                list.Add($"{name}  [{m.Groups[1].Value}]");
+            }
+            return list;
+        }
+        catch( Exception ) { return new(); }
+    }
+
+    /// <summary>2026-12-23 (George): every unit type THIS DCS knows (core, modules, mods) -- UnitTypes.json, which the
+    /// DT_UnitTypes hook rewrites at every DCS start: Saved Games\DCS\GreenFlashSoftware\Data\ (installed), else
+    /// Saved Games\DCS\DynamicTheatre\ (development). null = no file (the hook not installed): nothing is filtered.</summary>
+    private static HashSet<string>? InstalledUnitTypes()
+    {
+        try
+        {
+            var dcs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Saved Games", "DCS");
+            var path = Path.Combine(dcs, "GreenFlashSoftware", "Data", "UnitTypes.json");
+            if( !File.Exists(path) ) path = Path.Combine(dcs, "DynamicTheatre", "UnitTypes.json");
+            if( !File.Exists(path) || JsonNode.Parse(File.ReadAllText(path))?["Units"] is not JsonArray units ) return null;
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach( var u in units )
+                if( (string?)u?["Type"] is { Length: > 0 } t ) set.Add(t);
+            return set.Count > 0 ? set : null;
+        }
+        catch( Exception ) { return null; }
+    }
 
     /// <summary>2026-12-19: our side's airfields on a map (its catalog: the one shown, else Data\Catalogs\&lt;Map&gt;.json).</summary>
     private List<string> BasesFor(string map)
@@ -732,8 +787,12 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
                 text = $"{_catalog.Map} BOOK OUT OF DATE: {string.Join(", ", parts)} mission(s) since it was built {st.BuiltAt} -- hover for the list.";
                 tip = string.Join("\n", st.New.Select(n => "new: " + n).Concat(st.Changed.Select(n => "edited: " + n))
                     .Concat(st.Removed.Select(n => "removed: " + n)));
-                var original = Directory.Exists(BookDir)
-                    ? Directory.GetFiles(BookDir, "*Original Issue*.pdf").Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTime).FirstOrDefault()
+                // 2026-12-23 (George): the Original Issue PDFs sit in their own "<Map> Original Issue <date>" folder -- look in
+                // every folder under the books folder (Docs\Book), not only at the top of this map's book folder
+                string? booksDir = Directory.GetParent(BookDir)?.FullName ?? BookDir;
+                var original = Directory.Exists(booksDir)
+                    ? Directory.GetFiles(booksDir, $"Original Issue {_catalog.Map}*.pdf", SearchOption.AllDirectories)
+                        .Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTime).FirstOrDefault()
                     : null;
                 if( original != null ) tip += $"\n\nThe Original Issue ({original.LastWriteTime:yyyy-MM-dd}) predates these changes -- issue a new one if they matter.";
             }
@@ -832,6 +891,7 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         foreach( var bar in new ToolStrip?[] { _barView, _barFly, _bar } ) if( bar != null ) bar.Enabled = !on;
         if( MainMenuStrip != null ) MainMenuStrip.Enabled = !on;
         _bannerBuild.Enabled = !on;
+        _bannerBuild.Visible = !on; // 2026-12-23 (George): hidden while a build runs (disabled, it still looked clickable)
         UseWaitCursor = on;           // the wait cursor everywhere (Cancel still clicks)
         _cancel.Text = on ? "Cancel the build" : "Cancel";
         _progress.Value = 0;
@@ -1266,6 +1326,67 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         try
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            // 2026-12-24 (George): a mission page's wingman choice -- { Wingman: true | false, WingmanMission } -> kept per mission
+            if( doc.RootElement.TryGetProperty("Wingman", out var wg) )
+            {
+                string wm = doc.RootElement.TryGetProperty("WingmanMission", out var wmm) ? wmm.GetString() ?? "" : "";
+                if( wm.Length == 0 ) return;
+                bool with = wg.ValueKind == JsonValueKind.True;
+                var dw = ReadNextFlightFields();
+                var wingmen = NfObject(dw, "Wingmen");
+                wingmen[wm] = with;
+                dw["Wingmen"] = wingmen;
+                WriteNextFlightFields(dw);
+                _status.Text = with ? $"Wingman: an AI #2 flies {wm} with you." : $"Wingman: you fly {wm} alone.";
+                return;
+            }
+            // 2026-12-25 (George): the wingman's "Two Harpoons per order" -- { TwoHarpoons: true | false, WingmanMission } -> per mission
+            if( doc.RootElement.TryGetProperty("TwoHarpoons", out var th) )
+            {
+                string hm = doc.RootElement.TryGetProperty("WingmanMission", out var hmm) ? hmm.GetString() ?? "" : "";
+                if( hm.Length == 0 ) return;
+                bool two = th.ValueKind == JsonValueKind.True;
+                var dh = ReadNextFlightFields();
+                var pairs = NfObject(dh, "WingmanTwoHarpoons");
+                pairs[hm] = two;
+                dh["WingmanTwoHarpoons"] = pairs;
+                WriteNextFlightFields(dh);
+                _status.Text = two ? $"Wingman: two Harpoons per order on {hm}." : $"Wingman: one Harpoon per order on {hm}.";
+                return;
+            }
+            // 2026-12-25 (George): a mission's own choice (a radio group box) -- { Choice: "<Key>", ChoiceValue, ChoiceMission } -> per mission
+            if( doc.RootElement.TryGetProperty("Choice", out var ck) )
+            {
+                string key = ck.GetString() ?? "";
+                string value = doc.RootElement.TryGetProperty("ChoiceValue", out var cv) ? cv.GetString() ?? "" : "";
+                string cm = doc.RootElement.TryGetProperty("ChoiceMission", out var cmm) ? cmm.GetString() ?? "" : "";
+                if( key.Length == 0 || cm.Length == 0 ) return;
+                var dc = ReadNextFlightFields();
+                var choices = NfObject(dc, "Choices");
+                if( choices[cm] is not JsonObject mine ) { mine = new JsonObject(); choices[cm] = mine; }
+                mine[key] = value;
+                dc["Choices"] = choices;
+                WriteNextFlightFields(dc);
+                _status.Text = $"{cm}: {key} = {value}.";
+                return;
+            }
+            // 2026-12-23 (George): a laser mission page's code choice -- { Laser: "1688" | "" (Random), LaserBy: "Preflight" | "Radio", LaserMission }
+            if( doc.RootElement.TryGetProperty("Laser", out var lz) )
+            {
+                string code = lz.GetString() ?? "";
+                string lm = doc.RootElement.TryGetProperty("LaserMission", out var lmm) ? lmm.GetString() ?? "" : "";
+                bool byRadio = doc.RootElement.TryGetProperty("LaserBy", out var lb) && lb.GetString() == "Radio";
+                var dl = ReadNextFlightFields();
+                int lc = 0;
+                bool fixedCode = code.Length > 0 && int.TryParse(code, out lc);
+                if( fixedCode ) dl["LaserCode"] = lc; else dl.Remove("LaserCode");
+                if( byRadio ) dl["LaserBy"] = "Radio"; else dl.Remove("LaserBy"); // 2026-12-23: absent = Preflight
+                if( fixedCode || byRadio ) dl["LaserMission"] = lm; else dl.Remove("LaserMission");
+                WriteNextFlightFields(dl);
+                _status.Text = $"Laser code {(fixedCode ? code : "Random")} for {lm}, " +
+                    (byRadio ? "given by the designator on the radio." : "in the briefing (preflight).");
+                return;
+            }
             string mission = doc.RootElement.TryGetProperty("Mission", out var mm) ? mm.GetString() ?? "" : "";
             string slot = doc.RootElement.TryGetProperty("Slot", out var ss) ? ss.GetString() ?? "" : "";
             var d = ReadNextFlightFields(); // 2026-12-17: the land base stays whatever happens to the mission choice
@@ -1306,6 +1427,16 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
             }
             await _web.CoreWebView2.ExecuteScriptAsync(
                 $"if(window.mbFlyShow)mbFlyShow({JsonSerializer.Serialize(mission)},{JsonSerializer.Serialize(slot)});");
+            // 2026-12-23 (George): the laser code chosen on a mission page (NextFlight.json LaserCode / LaserMission)
+            var nfl = ReadNextFlightFields();
+            await _web.CoreWebView2.ExecuteScriptAsync(
+                $"if(window.mbLaserShow)mbLaserShow({JsonSerializer.Serialize(NfText(nfl, "LaserMission", ""))},{JsonSerializer.Serialize(NfText(nfl, "LaserCode", ""))},{JsonSerializer.Serialize(NfText(nfl, "LaserBy", ""))});");
+            await _web.CoreWebView2.ExecuteScriptAsync( // 2026-12-24: the wingman choices (NextFlight.json Wingmen)
+                $"if(window.mbWingShow)mbWingShow({NfObject(nfl, "Wingmen").ToJsonString()});");
+            await _web.CoreWebView2.ExecuteScriptAsync( // 2026-12-25: two Harpoons per order (NextFlight.json WingmanTwoHarpoons)
+                $"if(window.mbWing2Show)mbWing2Show({NfObject(nfl, "WingmanTwoHarpoons").ToJsonString()});");
+            await _web.CoreWebView2.ExecuteScriptAsync( // 2026-12-25: the missions' own choices (NextFlight.json Choices)
+                $"if(window.mbChoiceShow)mbChoiceShow({NfObject(nfl, "Choices").ToJsonString()});");
         }
         catch { /* a page without the script, or the file caught mid-write */ }
     }

@@ -201,6 +201,12 @@ public sealed class HtmlBookRenderer : IBookRenderer
         .banner { background:var(--red); color:#fff; text-align:center; font-weight:700; font-size:12px; padding:4px; margin:22px 0 10px; letter-spacing:.05em; }
         .badge { display:inline-block; color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:2px; }
         .small { color:var(--grey); font-size:12px; }
+        /* 2026-12-24 (George): the mission settings -- a group box per setting */
+        .grp { border:1px solid #CDBF9F; border-radius:3px; margin:8px 0 12px; padding:6px 14px 10px; font-size:13px; }
+        .grp legend { color:var(--steel); font-weight:700; padding:0 6px; }
+        .grp > div { margin-top:6px; } .grp label { margin-right:10px; }
+        .grp:disabled { opacity:.5; } .lasernote { font-weight:400; }
+        .laserok { color:var(--red); font-size:12px; }
         .zoom { position:relative; overflow:hidden; border:1px solid var(--line); }
         .zin { position:relative; transform-origin:0 0; transition:transform .12s; }
         /* 2026-12-12 (George): a SMALL arrow over the maps (15x20 px, drawn here -- Windows' own crosshair / magnifier /
@@ -449,24 +455,59 @@ public sealed class HtmlBookRenderer : IBookRenderer
         if (!string.IsNullOrWhiteSpace(m.Success)) Row(sb, "Success", m.Success);
         sb.Append("</table></div></div></section>");
 
+        bool complete = StatusOf(m).complete; // 2026-12-13 (George): a mission completely done -- no "fly this next"
+        // 2026-12-24 (George): MISSION SETTINGS -- one section, a group box each: the wingman, the laser code, the loadouts.
+        // The app keeps the choices in NextFlight.json (LaserCode / LaserBy / LaserMission; Wingmen { "<mission>": true |
+        // false }; Mission + Slot). Without choices (a complete mission, the print) only the loadouts are left.
+        sb.Append("<section class='panel'><h3>Mission settings</h3>");
+        if (!NoFly && !complete)
+        {
+            if (m.WingmanOk)
+            {
+                sb.Append("<fieldset class='grp wing fly'><legend>Wingman</legend><label><input type='checkbox' name='wing' data-m='").Append(E(m.Name))
+                  .Append("' data-def='").Append(m.Wingman ? "1" : "0").Append("'").Append(m.Wingman ? " checked" : "")
+                  .Append(" onchange='mbWing(this)'> An AI wingman flies with you</label>")
+                  .Append("<div class='small'>Your #2, with the same aircraft and loadout. Give him targets with F10 &rarr; Other &rarr; Dynamic Theatre &rarr; Wingman, ")
+                  .Append("or use the DCS Flight menu.</div>");
+                // 2026-12-25 (George): only on a mission with a Harpoon loadout; off without the wingman or another loadout picked
+                if (Weapons != null && m.SlotLoadouts.Any(l => l != null && Weapons.HasHarpoon(l)))
+                    sb.Append("<div class='wing2'><label><input type='checkbox' name='wing2' data-m='").Append(E(m.Name))
+                      .Append("' onchange='mbWing2(this)'> Two Harpoons per order</label> <span class='small'>He fires two at the ship you order, ")
+                      .Append("then rejoins. Each picks its own target: keep the enemy nearer than our ships.</span></div>");
+                sb.Append("</fieldset>");
+            }
+            foreach (var c in m.Choices) RadioGroup(sb, m.Name, c); // 2026-12-25 (George): the mission's own choices
+            if (m.Laser)
+                sb.Append("<fieldset class='grp laser fly' data-m='").Append(E(m.Name)).Append("'><legend>Laser code <span class='lasernote'></span></legend>")
+                  .Append("<div><b>Code:</b> <label><input type='radio' name='laser' value='random' checked onchange='mbLaser(this.closest(\".laser\"))'> Random</label> ")
+                  .Append("<label><input type='radio' name='laser' value='fixed' onchange='mbLaser(this.closest(\".laser\"))'> Fixed:</label> ")
+                  .Append("<input class='lasercode' size='4' maxlength='4' value='1688' disabled onchange='mbLaser(this.closest(\".laser\"))'> ")
+                  .Append("<span class='small'>1, then 5-7, then 1-8, 1-8. Set on laser bombs at the spawn; a Maverick E's code is set in the cockpit.</span> ")
+                  .Append("<span class='laserok'></span></div>")
+                  .Append("<div><b>Given:</b> <label><input type='radio' name='laserby' value='Preflight' checked onchange='mbLaser(this.closest(\".laser\"))'> Preflight (in the briefing)</label> ")
+                  .Append("<label><input type='radio' name='laserby' value='Radio' onchange='mbLaser(this.closest(\".laser\"))'> By the designator (radio)</label></div></fieldset>");
+        }
+
         // 2026-12-12: each slot's aircraft and weapons (the catalog's Loadouts + Weapons.json); hover = pylon by pylon
         // 2026-12-12 (George): a radio button per slot = "fly this next" (the app writes NextFlight.json; DCS uses it once)
-        sb.Append("<section class='panel'><h3>Loadouts</h3><table><tr>" + (NoFly ? "" : "<th class='fly'>Fly</th>") + "<th>Loadout</th><th>Aircraft</th><th>Weapons</th></tr>");
-        bool complete = StatusOf(m).complete; // 2026-12-13 (George): a mission completely done -- no "fly this next"
+        sb.Append("<fieldset class='grp'><legend>Loadouts</legend><table><tr>" + (NoFly ? "" : "<th class='fly'>Fly</th>") + "<th>Loadout</th><th>Aircraft</th><th>Weapons</th></tr>");
         for (int i = 0; i < m.Slots.Count; i++)
         {
             var lo = i < m.SlotLoadouts.Count ? m.SlotLoadouts[i] : null;
             // 2026-12-12: one weapon per line (DCS's names contain commas: "JDAM, 2000lb")
             string weapons = lo == null || Weapons == null ? "" : string.Join("<br>", Weapons.SummaryLines(lo).Select(E));
             string tip = lo == null || Weapons == null ? "" : string.Join("\n", Weapons.PylonLines(lo));
-            sb.Append("<tr").Append(tip.Length > 0 ? " title='" + E(tip) + "'" : "").Append(">").Append(NoFly ? "" : "<td class='fly'><input type='radio' name='fly' data-m='" + E(m.Name) + "' data-s='" + E(m.Slots[i])
+            sb.Append("<tr").Append(tip.Length > 0 ? " title='" + E(tip) + "'" : "").Append(">").Append(NoFly ? "" : "<td class='fly'><input type='radio' name='fly' data-m='" + E(m.Name) + "' data-laser='" + (lo == null || Weapons == null || Weapons.HasLaserWeapon(lo) ? "1" : "0") // 2026-12-24
+              + "' data-harpoon='" + (lo != null && Weapons != null && Weapons.HasHarpoon(lo) ? "1" : "0") // 2026-12-25
+              + "' data-s='" + E(m.Slots[i])
               + (complete ? "' disabled title='Mission complete'" : "' onchange='mbFly(this)'") + "></td>").Append("<td>").Append(E(m.Slots[i]))
               .Append("</td><td>").Append(E(lo?.Aircraft ?? "")).Append("</td><td>").Append(weapons).Append("</td></tr>"); // (already encoded)
         }
-        sb.Append(NoFly ? "</table></section>" : complete
-            ? "</table><div class='fly small'>Mission complete -- it is not offered any more.</div></section>"
+        sb.Append(NoFly ? "</table>" : complete
+            ? "</table><div class='fly small'>Mission complete -- it is not offered any more.</div>"
             : "</table><div class='fly small'>Pick a loadout to fly this mission next: DCS uses it " +
-              "for your next flight, once. <span class='flynow'></span> <a href='#' onclick='mbFly(null);return false'>Clear the choice</a></div></section>");
+              "for your next flight, once. <span class='flynow'></span> <a href='#' onclick='mbFly(null);return false'>Clear the choice</a></div>");
+        sb.Append("</fieldset></section>");
 
         if (m.Sites.Count > 0)
         {
@@ -877,15 +918,60 @@ public sealed class HtmlBookRenderer : IBookRenderer
         // 2026-12-12 (George): "fly this next" -- the app (WebView2) writes NextFlight.json; mbFlyShow marks the choice
         function mbFly(r){var msg=r?{Mission:r.dataset.m,Slot:r.dataset.s}:{Mission:'',Slot:''};
           if(window.chrome&&chrome.webview)chrome.webview.postMessage(msg);
-          if(!r)document.querySelectorAll('input[name=fly]').forEach(function(e){e.checked=false;});}
-        function mbFlyShow(mi,sl){document.querySelectorAll('input[name=fly]').forEach(function(e){e.checked=(e.dataset.m===mi&&e.dataset.s===sl);});
+          if(!r)document.querySelectorAll('input[name=fly]').forEach(function(e){e.checked=false;});mbLaserLoad();}
+        // 2026-12-24 (George): the laser box is off while the picked loadout has no laser weapon (nothing picked: on)
+        function mbLaserLoad(){document.querySelectorAll('.laser').forEach(function(b){
+          var off=Array.from(document.querySelectorAll('input[name=fly]')).some(function(e){
+            return e.checked&&e.dataset.m===b.dataset.m&&e.dataset.laser==='0';});
+          b.disabled=off;b.querySelector('.lasernote').textContent=off?'(not used: this loadout has no laser weapon)':'';});mbWing2Load();}
+        // 2026-12-25 (George): "Two Harpoons per order" is off without the wingman, or with a picked loadout without Harpoons
+        function mbWing2Load(){document.querySelectorAll('input[name=wing2]').forEach(function(c){
+          var w=c.closest('.wing').querySelector('input[name=wing]'),no=Array.from(document.querySelectorAll('input[name=fly]')).some(function(e){
+            return e.checked&&e.dataset.m===c.dataset.m&&e.dataset.harpoon!=='1';});
+          c.disabled=!w.checked||no;c.closest('.wing2').style.opacity=c.disabled?.5:1;});}
+        function mbWing2(c){if(window.chrome&&chrome.webview)chrome.webview.postMessage({TwoHarpoons:c.checked,WingmanMission:c.dataset.m});}
+        function mbWing2Show(w){document.querySelectorAll('input[name=wing2]').forEach(function(c){c.checked=!!w&&w[c.dataset.m]===true;});mbWing2Load();}
+        function mbFlyShow(mi,sl){document.querySelectorAll('input[name=fly]').forEach(function(e){e.checked=(e.dataset.m===mi&&e.dataset.s===sl);});mbLaserLoad();
           document.querySelectorAll('.flynow').forEach(function(e){e.textContent=mi?('Next flight: '+mi+(sl?' \u2014 '+sl:'')+'.'):'No choice yet.';});}
+        // 2026-12-23 (George): a laser mission's code -- Random, or Fixed (1, 5-7, 1-8, 1-8: bombs and Mavericks accept it)
+        function mbLaser(b){var fx=b.querySelector('input[value=fixed]').checked,t=b.querySelector('.lasercode'),code=fx?t.value.trim():'';
+          var ok=!fx||/^1[5-7][1-8][1-8]$/.test(code);t.disabled=!fx;
+          b.querySelector('.laserok').textContent=ok?'':'Not a valid code: 1, then 5-7, then 1-8, then 1-8 (e.g. 1688).';
+          var by=b.querySelector('input[name=laserby]:checked').value; // 2026-12-23: Preflight | Radio
+          if(ok&&window.chrome&&chrome.webview)chrome.webview.postMessage({Laser:code,LaserBy:by,LaserMission:b.dataset.m});}
+        function mbLaserShow(mi,code,by){document.querySelectorAll('.laser').forEach(function(b){var mine=b.dataset.m===mi,fx=mine&&!!code;
+          b.querySelector('input[value=fixed]').checked=fx;b.querySelector('input[value=random]').checked=!fx;
+          var t=b.querySelector('.lasercode');if(fx)t.value=code;t.disabled=!fx;
+          var r=mine&&by==='Radio';b.querySelector('input[value=Radio]').checked=r;b.querySelector('input[value=Preflight]').checked=!r;});}
+        // 2026-12-24 (George): a mission's wingman choice -- remembered per mission; none = the mission's own default
+        function mbWing(c){mbWing2Load();if(window.chrome&&chrome.webview)chrome.webview.postMessage({Wingman:c.checked,WingmanMission:c.dataset.m});}
+        function mbWingShow(w){document.querySelectorAll('input[name=wing]').forEach(function(c){
+          c.checked=(w&&typeof w[c.dataset.m]==='boolean')?w[c.dataset.m]:c.dataset.def==='1';});mbWing2Load();}
+        // 2026-12-25 (George): a mission's own choices (RadioGroup) -- remembered per mission; none = the mission's default
+        function mbChoice(r){var b=r.closest('.choice');
+          if(window.chrome&&chrome.webview)chrome.webview.postMessage({Choice:b.dataset.key,ChoiceValue:r.value,ChoiceMission:b.dataset.m});}
+        function mbChoiceShow(all){document.querySelectorAll('.choice').forEach(function(b){
+          var v=((all&&all[b.dataset.m])||{})[b.dataset.key]||b.dataset.def;
+          b.querySelectorAll('input[type=radio]').forEach(function(r){r.checked=r.value===v;});});}
         function mbLabels(c){c.closest('.ovw').classList.toggle('nolab',!c.checked);}
         function mbAgo(){document.querySelectorAll('.ago').forEach(function(e){
           var m=Math.round((Date.now()-new Date(e.dataset.t).getTime())/60000);
           e.textContent=m<1?'(just now)':m<120?'('+m+' min ago)':'('+Math.round(m/60)+' h ago)';});}
-        window.addEventListener('load',function(){mbAgo();setInterval(mbAgo,30000);});
+        window.addEventListener('load',function(){mbWing2Load();mbAgo();setInterval(mbAgo,30000);});
         """;
+
+    /// <summary>2026-12-25 (George): a mission's choice as a group box with a radio button per option -- any mission may have
+    /// them (its Lua's Choices). The app keeps the pick in NextFlight.json Choices { "&lt;mission>": { "&lt;Key>": "&lt;Value>" } }.</summary>
+    private static void RadioGroup(StringBuilder sb, string mission, MissionChoice c)
+    {
+        sb.Append("<fieldset class='grp choice fly' data-m='").Append(E(mission)).Append("' data-key='").Append(E(c.Key))
+          .Append("' data-def='").Append(E(c.Default)).Append("'><legend>").Append(E(c.Title)).Append("</legend>");
+        foreach (var o in c.Options)
+            sb.Append("<div><label><input type='radio' name='choice-").Append(E(c.Key)).Append("' value='").Append(E(o.Value)).Append("'")
+              .Append(o.Value == c.Default ? " checked" : "").Append(" onchange='mbChoice(this)'> ").Append(E(o.Text)).Append("</label> <span class='small'>")
+              .Append(E(o.Note)).Append("</span></div>");
+        sb.Append("</fieldset>");
+    }
 
     /// <summary>2026-12-09: the page head -- it only LINKS the shared book.css / book.js (root: "" or "../" for a chapter).</summary>
     private static void Head(StringBuilder sb, string title, string root = "", string? bodyClass = null) =>

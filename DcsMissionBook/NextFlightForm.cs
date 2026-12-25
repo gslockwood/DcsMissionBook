@@ -20,6 +20,9 @@ public partial class NextFlightForm : Form
     private Func<string, List<string>> _campaignsFor = _ => new();
     private Func<string, List<string>> _basesFor = _ => new();
     private string _landBase = "", _landBaseMap = "";
+    // 2026-12-23 (George): carriersFor(map, side) = that side's carriers on the map; the carrier picked (and its map)
+    private Func<string, string, List<string>> _carriersFor = (_, _) => new();
+    private string _carrier = "", _carrierMap = "";
 
     /// <summary>map = the map shown (the one this edits); modeFor(map) = its play mode and campaign now;
     /// campaignsFor(map) = its campaigns; basesFor(map) = our side's airfields there; landBase / landBaseMap = the land
@@ -27,8 +30,12 @@ public partial class NextFlightForm : Form
     /// UniversalLand / UniversalCarrier -- accumulatedTemplates.json); side / type = the current pick.</summary>
     public NextFlightForm(string map, Func<string, (string Mode, string Campaign)> modeFor,
         Func<string, List<string>> campaignsFor, Func<string, List<string>> basesFor, string landBase, string landBaseMap,
-        string start, IEnumerable<(string Side, string Type, bool Land, bool Carrier)>? aircraft, string side, string type) : this()
+        string start, IEnumerable<(string Side, string Type, bool Land, bool Carrier)>? aircraft, string side, string type,
+        Func<string, string, List<string>>? carriersFor = null, string carrier = "", string carrierMap = "") : this()
     {
+        if( carriersFor != null ) _carriersFor = carriersFor;
+        _carrier = carrier;
+        _carrierMap = carrierMap;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         _modeFor = modeFor;
         _campaignsFor = campaignsFor;
@@ -72,7 +79,22 @@ public partial class NextFlightForm : Form
         comboLandBase.Items.Add("(its ME base)");
         foreach( var b in _basesFor(map) ) comboLandBase.Items.Add(b);
         comboLandBase.SelectedIndex = Math.Max(0, comboLandBase.Items.IndexOf(keep));
+        FillCarriers();
         UpdateStartChoices();
+    }
+
+    /// <summary>2026-12-23 (George): the Carrier list = every valid carrier of the ticked side (BasicCarrier); "(the mission's
+    /// carrier)" = no override (the carrier the mission's Lua sets).</summary>
+    private void FillCarriers()
+    {
+        if( _map.Length == 0 ) return;
+        string keep = comboCarrier.SelectedIndex > 0 ? Carrier
+            : string.Equals(_carrierMap, _map, StringComparison.OrdinalIgnoreCase) ? _carrier : "";
+        comboCarrier.Items.Clear();
+        comboCarrier.Items.Add("(the mission's carrier)");
+        foreach( var c in _carriersFor(_map, radioRed.Checked ? "red" : "blue") ) comboCarrier.Items.Add(c);
+        int at = keep.Length == 0 ? -1 : comboCarrier.Items.Cast<string>().ToList().FindIndex(i => i.EndsWith("[" + keep + "]"));
+        comboCarrier.SelectedIndex = Math.Max(0, at);
     }
 
     /// <summary>The Campaign box is used only in Campaign mode (Missions mode: Theatre.lua's campaign and save).</summary>
@@ -95,9 +117,9 @@ public partial class NextFlightForm : Form
         groupSpawn.Enabled = _aircraft.Count > 0;
     }
 
-    private void radioBlue_CheckedChanged(object? sender, EventArgs e) => FillAircraft();
+    private void radioBlue_CheckedChanged(object? sender, EventArgs e) { FillAircraft(); FillCarriers(); }
     private void comboAircraft_SelectedIndexChanged(object? sender, EventArgs e) => UpdateStartChoices();
-    private void radioLand_CheckedChanged(object? sender, EventArgs e) => comboLandBase.Enabled = radioLand.Checked;
+    private void radioLand_CheckedChanged(object? sender, EventArgs e) { comboLandBase.Enabled = radioLand.Checked; comboCarrier.Enabled = radioCarrier.Checked; }
 
     /// <summary>Land / Carrier only where the aircraft has that template; the land base only for Land.</summary>
     private void UpdateStartChoices()
@@ -109,6 +131,7 @@ public partial class NextFlightForm : Form
         if( radioCarrier.Checked && !a.Carrier ) radioLand.Checked = true;
         if( radioLand.Checked && !a.Land && a.Carrier ) radioCarrier.Checked = true;
         comboLandBase.Enabled = radioLand.Checked;
+        comboCarrier.Enabled = radioCarrier.Checked;
     }
 
     private void buttonOk_Click(object? sender, EventArgs e)
@@ -128,6 +151,10 @@ public partial class NextFlightForm : Form
     /// <summary>The land base picked; "" = its ME base.</summary>
     public string LandBase => comboLandBase.SelectedIndex > 0 ? (string)comboLandBase.SelectedItem! : "";
     public string Start => radioCarrier.Checked ? "Carrier" : "Land";
+    /// <summary>2026-12-23: the carrier TYPE picked (BasicCarrier, e.g. "CVN_75" from "CVN-75 Harry S. Truman  [CVN_75]");
+    /// "" = the mission's own carrier.</summary>
+    public string Carrier => comboCarrier.SelectedIndex > 0 && comboCarrier.SelectedItem is string s && s.EndsWith("]")
+        ? s[(s.LastIndexOf('[') + 1)..^1] : "";
     public string Side => _aircraft.Count > 0 ? _aircraft[Math.Max(0, comboAircraft.SelectedIndex)].Side : (radioRed.Checked ? "red" : "blue");
     public string Aircraft => _aircraft.Count > 0 ? _aircraft[Math.Max(0, comboAircraft.SelectedIndex)].Type : "FA-18C_hornet";
 }
