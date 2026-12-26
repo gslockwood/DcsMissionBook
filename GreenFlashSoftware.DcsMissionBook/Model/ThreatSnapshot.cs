@@ -45,6 +45,8 @@ public sealed class ActivePart
     public string Id { get; set; } = "";
     public string Type { get; set; } = "";
     public string Role { get; set; } = "";
+    /// <summary>2026-12-26: the mission's own name for it ("switchyard 1"); older files: empty.</summary>
+    public string Name { get; set; } = "";
     public double Lat { get; set; }
     public double Lon { get; set; }
     public bool Dead { get; set; }

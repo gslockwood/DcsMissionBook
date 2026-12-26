@@ -123,13 +123,15 @@ public static class BattlefieldBuilder
             intel.Site = copy;
         }
         // targets: the game's site only (a candidate picked in the app has no parts chosen yet)
-        static string PartName(string role, string type) => string.IsNullOrEmpty(role) ? type : $"{role} ({type})";
+        // 2026-12-26 (George): the mission's own name ("Turbine hall", "Switchyard 1"); older saves without one: role (type)
+        static string PartName(string name, string role, string type) => !string.IsNullOrEmpty(name) ? char.ToUpperInvariant(name[0]) + name[1..]
+            : string.IsNullOrEmpty(role) ? type : $"{role} ({type})";
         if (siteIndex < 0 && active is { Parts.Count: > 0 })
             foreach (var p in active.Parts)
-                intel.Targets.Add(new TargetState { Name = PartName(p.Role, p.Type), Lat = p.Lat, Lon = p.Lon, Destroyed = p.Dead });
+                intel.Targets.Add(new TargetState { Name = PartName(p.Name, p.Role, p.Type), Lat = p.Lat, Lon = p.Lon, Destroyed = p.Dead });
         else if (siteIndex < 0 && saved != null && saved.Parts.Count > 0)
             foreach (var p in saved.Parts)
-                intel.Targets.Add(new TargetState { Name = PartName(p.Role, p.Type), Destroyed = save.DeadScenery.Contains(p.Id) });
+                intel.Targets.Add(new TargetState { Name = PartName(p.Name, p.Role, p.Type), Destroyed = save.DeadScenery.Contains(p.Id) });
         // 2026-12-08: fixed map-object targets -- each one, destroyed if the save has its map object dead (2026-12-09:
         // only when they ARE map objects -- a group target's fate is not in the save, so no list rather than a wrong one)
         else if (!m.SitePick && m.Sites.Any(q => !string.IsNullOrEmpty(q.Id)))

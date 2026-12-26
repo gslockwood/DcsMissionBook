@@ -57,6 +57,7 @@ public sealed class CampaignSave
                                 Id = id.ToString(),
                                 Type = part.TryGetProperty("Type", out var ty) ? ty.ToString() : "",
                                 Role = part.TryGetProperty("Role", out var ro) ? ro.ToString() : "",
+                                Name = part.TryGetProperty("Name", out var nm) ? nm.ToString() : "", // 2026-12-26
                             });
                         }
                 save.Sites[p.Name] = site;
@@ -122,4 +123,6 @@ public sealed class SavedPart
     public string Id { get; set; } = "";
     public string Type { get; set; } = "";
     public string Role { get; set; } = "";
+    /// <summary>2026-12-26: the mission's own name for it ("switchyard 1"); older saves: empty.</summary>
+    public string Name { get; set; } = "";
 }

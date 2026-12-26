@@ -19,7 +19,7 @@
     <Copyright>Copyright © 2026 Green Flash Software (GSLockwood). Licensed under the Apache License 2.0.</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/gslockwood/DcsMissionBook</RepositoryUrl>
-    <Version>2.4.0</Version>
+    <Version>2.4.1</Version>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <ApplicationIcon>MissionBook.ico</ApplicationIcon> <!-- 2026-12-09: the exe / taskbar / window icon -->
     <Description>The DynamicTheatre campaign's Mission Book, Battlefield and Intel Update for DCS World.</Description>
