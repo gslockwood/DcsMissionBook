@@ -477,7 +477,7 @@ public sealed class BookBuilder
     /// <summary>2026-12-12 (George): what counts as YOUR edit (the amber banner): the mission's own .lua file (Root\DynamicTheatre\
     /// &lt;Map&gt;\Commands\Player\&lt;File&gt;), its slots / loadouts / weapons, name, type, difficulty, success text. NOT what play
     /// changes (the picked place in the briefing, the places on each side, airfield owners): those chapters update by themselves.</summary>
-    public const int EditVersion = 2;
+    public const int EditVersion = 6; // 2026-12-26: 6 = completed missions frozen; 2026-12-25: 3 = the Fly button, 4 = Select for next flight, 5 = CODE ERROR (an older book's pages cannot choose a flight: the banner asks for one build)
     public static string EditHash(MissionEntry m, string map)
     {
         string fileHash = "";
@@ -532,7 +532,7 @@ public sealed class BookBuilder
         /// <summary>2026-12-12: mission -> SourceHash when its chapter was built; BuiltAt: the last whole build.</summary>
         public Dictionary<string, string> Source { get; set; } = new();
         public string BuiltAt { get; set; } = "";
-        public int EditVersion { get; set; } // 2026-12-12: 2 = Source holds EditHash (mission file + slots), not SourceHash
+        public int EditVersion { get; set; } // 2026-12-12: 2 = Source holds EditHash (mission file + slots), not SourceHash; 3: see EditVersion above
         public Dictionary<string, Chapter> Chapters { get; set; } = new();
 
         public sealed class Chapter

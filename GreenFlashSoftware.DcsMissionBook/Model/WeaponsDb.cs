@@ -67,6 +67,31 @@ public sealed class WeaponsDb
     public bool HasLaserWeapon(LoadoutEntry l) => l.Pylons.Any(p =>
         _byClsid.TryGetValue(p.CLSID, out var i) && LaserWeapon.IsMatch((i.Name ?? "") + " | " + (i.Weapon ?? "")));
 
+    /// <summary>2026-12-25 (George): the laser codes a WEAPON accepts = its 2nd digits (the 1st is 1, the 3rd / 4th are 1-8), by
+    /// DCS's names. The Lua has the same table (MissionLib.LaserDigits): keep the two the same. Another weapon: a line here.
+    /// Paveway II: DCS's own limits of the "laser_code" setting (2.9.34). Maverick E: UNPROVEN, and it has no such setting.</summary>
+    private static readonly (System.Text.RegularExpressions.Regex Name, string Digits)[] LaserCodes =
+    {
+        (new(@"GBU-(10|12|16)(?!\d)"), "567"), // Paveway II: 1511-1788
+        (new(@"AGM-65E"), "567"),
+    };
+    public const string DefaultLaserDigits = "567"; // a laser weapon not in the table, or nothing in common
+
+    /// <summary>2026-12-25: the 2nd digits EVERY laser weapon of this loadout accepts ("567").</summary>
+    public string LaserDigits(LoadoutEntry l)
+    {
+        string? all = null;
+        foreach (var p in l.Pylons)
+        {
+            if (!_byClsid.TryGetValue(p.CLSID, out var i)) continue;
+            string name = (i.Name ?? "") + " | " + (i.Weapon ?? "");
+            if (!LaserWeapon.IsMatch(name)) continue;
+            string digits = LaserCodes.FirstOrDefault(c => c.Name.IsMatch(name)).Digits ?? DefaultLaserDigits;
+            all = all == null ? digits : string.Concat(all.Where(digits.Contains));
+        }
+        return string.IsNullOrEmpty(all) ? DefaultLaserDigits : all;
+    }
+
     /// <summary>2026-12-25 (George): a HARPOON by DCS's names (AGM-84A / D) -- not the SLAMs ("AGM-84E Harpoon/SLAM").</summary>
     private static readonly System.Text.RegularExpressions.Regex HarpoonWeapon = new(
         @"AGM-84[AD](?!\w)|agm84d", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);

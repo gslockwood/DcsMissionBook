@@ -235,6 +235,15 @@ public sealed class MissionEntry
     public string Name { get; set; } = "";
     public string File { get; set; } = "";
     public string Difficulty { get; set; } = "";
+    /// <summary>2026-12-25 (George, the Fly button): false = switched off in its mission file -- in the book, not offered by DCS.</summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>2026-12-25: the side that flies it ("blue" / "red").</summary>
+    public string Side { get; set; } = "blue";
+    /// <summary>2026-12-25: a pick-list mission's number of places (0 = not in the catalog: an older one). The bridge missions
+    /// list only the place picked in Sites.</summary>
+    public int PlaceCount { get; set; }
+    /// <summary>2026-12-25: Threat SEAD / Threat Escort (MissionLib.TypeOf) -- DCS brings them up by itself.</summary>
+    [JsonIgnore] public bool IsThreatFix => Type.EndsWith("(threat fix)", StringComparison.OrdinalIgnoreCase);
     /// <summary>"Site strike", "Agent strike", "Convoy", "SEAD" ... (the Lua decides; free text).</summary>
     public string Type { get; set; } = "";
     public List<string> Slots { get; set; } = new();

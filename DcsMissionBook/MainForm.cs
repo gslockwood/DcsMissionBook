@@ -27,6 +27,7 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     private string? _lastActive; // 2026-12-08: the mission DCS was flying at the last look (Follow DCS switches when it changes)
     private (string? Mission, int Done) _winBaseline; // 2026-12-20: its "Completed" milestones when it became active (a new one = won)
     private FileSystemWatcher? _watcher;
+    private FileSystemWatcher? _nextWatcher; // 2026-12-25 (George): NextFlight.json -- the Lua writes it too (a threat fix, "Used")
     private bool _catalogChanged; // 2026-12-08: DCS rewrote MissionCatalog.json -> reload it at the next settle tick
     private bool _saveChanged;    // 2026-12-16 (George): DCS wrote the campaign save (a win, a landing) -> the book's Status updates
     private enum View { None, Book, Battlefield, Intel }
@@ -286,7 +287,7 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         else { await ShowNoBookAsync(_catalog.Map, _catalog.Missions.Count, BookDir); _view = View.None; }
     }
     private void MainForm_Shown(object? sender, EventArgs e) => StartUp();
-    private void MainForm_FormClosed(object? sender, FormClosedEventArgs e) { _watcher?.Dispose(); _settle.Dispose(); _images.Dispose(); _overview.Dispose(); }
+    private void MainForm_FormClosed(object? sender, FormClosedEventArgs e) { _watcher?.Dispose(); _nextWatcher?.Dispose(); _settle.Dispose(); _images.Dispose(); _overview.Dispose(); }
 
     private const string CampaignPrefix = "Campaign: ";
 
@@ -439,6 +440,7 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     private void StartUp()
     {
         LoadLive();
+        WatchNextFlight(); // 2026-12-25
         string? path = _settings.Map.Length > 0 ? MapCatalogPath(_settings.Map) : null;
         if( _live != null && string.Equals(_live.Map, _settings.Map, StringComparison.OrdinalIgnoreCase) ) path = _settings.CatalogPath;
         LoadCatalog(path != null && File.Exists(path) ? path : _settings.CatalogPath, quiet: true);
@@ -499,7 +501,9 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     /// picked in the View row. Was Tools > DCS Settings (2026-12-16); the launcher no longer chooses the play mode.</summary>
     private async Task ShowNextSessionAsync()
     {
-        var nf = ReadNextFlightFields();
+        Dictionary<string, object?> nf;
+        try { nf = ReadNextFlightFields(); }
+        catch( IOException ex ) { MessageBox.Show(this, ex.Message, "Next flight", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; } // 2026-12-25
         var modes = ReadPlayModes();
         string map0 = _catalog?.Map ?? _settings.Map;
         if( map0.Length == 0 ) { _status.Text = "No map shown yet -- DCS writes the catalog at the first session."; return; }
@@ -529,6 +533,8 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         catch( Exception ex ) { MessageBox.Show(this, ex.Message, "Next flight not saved", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         UpdatePlayLabel();
         await FollowPlayModeAsync(); // ... and the play mode
+        // 2026-12-25 (George): the page shown was made for the aircraft / side before -> as a click on Briefing
+        if( _cts is null && _missions.SelectedItem is string shown ) await BuildAsync(shown); // (what that click does)
     }
 
     /// <summary>2026-12-19 (George): the book shown follows the next session's choice for the map shown -- Campaign mode: that
@@ -545,7 +551,9 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     /// <summary>2026-12-24: a NextFlight.json field that is an object, as an editable copy (empty when missing).</summary>
     private static JsonObject NfObject(Dictionary<string, object?> nf, string key) =>
         nf.TryGetValue(key, out var v) && v is JsonElement { ValueKind: JsonValueKind.Object } el
-            && JsonNode.Parse(el.GetRawText()) is JsonObject o ? o : new JsonObject();
+            && JsonNode.Parse(el.GetRawText()) is JsonObject o ? o
+        : v is JsonObject put ? (JsonObject)put.DeepClone() // 2026-12-25: already changed in memory (several settings in one click)
+        : new JsonObject();
 
     private static string NfText(Dictionary<string, object?> nf, string key, string def) =>
         nf.TryGetValue(key, out var v) && v is JsonElement el && el.ValueKind == JsonValueKind.String ? el.GetString() ?? def
@@ -652,7 +660,9 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
         string map = _catalog?.Map ?? _settings.Map;
         if( map.Length == 0 ) { labelPlay.Text = "(no map yet)"; return; }
         var (mode, campaign) = ReadPlayModes().TryGetValue(map, out var v) ? v : ("Missions", "");
-        var nf = ReadNextFlightFields();
+        Dictionary<string, object?> nf;
+        try { nf = ReadNextFlightFields(); }
+        catch( IOException ex ) { _status.Text = ex.Message; return; } // 2026-12-25: (the line keeps what it said)
         string start = NfText(nf, "Start", "Land") == "Carrier" ? "from the carrier"
             : string.Equals(NfText(nf, "LandBaseMap", ""), map, StringComparison.OrdinalIgnoreCase) && NfText(nf, "LandBase", "").Length > 0
                 ? "from " + NfText(nf, "LandBase", "") : "from land";
@@ -706,7 +716,14 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     private void SetProgress()
     {
         HtmlBookRenderer.CampaignBook = _campaignBook; // 2026-12-13
-        if( _campaignBook ) { RefreshCampaign(); HtmlBookRenderer.Progress = _campaignPlan?.Save; return; } // the campaign's own save
+        HtmlBookRenderer.Stages = null;
+        if( _campaignBook ) // the campaign's own save; 2026-12-25: + its stages (the Fly button: only on missions open now)
+        {
+            RefreshCampaign();
+            HtmlBookRenderer.Progress = _campaignPlan?.Save;
+            HtmlBookRenderer.Stages = _campaignPlan?.Stages;
+            return;
+        }
         try { HtmlBookRenderer.Progress = _catalog is null ? null : LoadCampaign(_catalog).save; }
         catch( Exception ex ) { HtmlBookRenderer.Progress = null; _status.Text = "Campaign save not read (no Status panels): " + ex.Message; }
     }
@@ -1189,9 +1206,9 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     {
         var env = await CoreWebView2Environment.CreateAsync(null, null, new CoreWebView2EnvironmentOptions("--disable-gpu"));
         await _web.EnsureCoreWebView2Async(env);
-        // 2026-12-12 (George): "fly this next" -- a chapter's slot radio button -> NextFlight.json; each page shows the choice
+        // 2026-12-12 (George): a mission page's settings and its Fly button (2026-12-25) -> NextFlight.json; each page shows the next flight
         _web.CoreWebView2.WebMessageReceived += OnWebMessage;
-        _web.CoreWebView2.NavigationCompleted += (_, _) => { SyncViewButtons(); _ = ShowNextFlightAsync(); }; // 2026-12-21: + the view buttons
+        _web.CoreWebView2.NavigationCompleted += (_, _) => { SyncViewButtons(); UpdatePlayLabel(); _ = ShowNextFlightAsync(); }; // 2026-12-21: + the view buttons
     }
 
     /// <summary>2026-12-21: the campaign save the catalog names (Saves\<map>\<campaign>\<Mode>.json), else the old name.</summary>
@@ -1290,155 +1307,309 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
     private void menuResetNextFlight_Click(object? sender, EventArgs e)
     {
         if( !File.Exists(NextFlightFile) ) { _status.Text = "No next-flight choice to clear."; return; }
-        if( !ConfirmReset("Clear the next-flight choice (mission, slot, loadout, start)?") ) return;
+        // 2026-12-25 (George): the settings remembered per mission STAY (the whole file was deleted) -- unless it is unreadable
+        Dictionary<string, object?>? keep = null;
+        try { keep = ReadNextFlightFields().Where(kv => RememberedFields.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value); }
+        catch( IOException ) { /* unreadable: only deleting it helps */ }
+        if( !ConfirmReset(keep != null
+                ? "Clear the next flight (mission, loadout, aircraft, start)?\n\nThe settings remembered for each mission stay."
+                : "NextFlight.json cannot be read. Delete it?\n\nThe next flight AND the settings remembered for each mission are lost.") ) return;
         if( !BackUp(NextFlightFile) ) return;
-        try { File.Delete(NextFlightFile); _status.Text = "Next-flight choice cleared."; _ = ShowNextFlightAsync(); }
+        try
+        {
+            if( keep != null ) WriteNextFlightFields(keep); else File.Delete(NextFlightFile);
+            _status.Text = "Next-flight choice cleared.";
+            UpdatePlayLabel();
+            _ = ShowNextFlightAsync();
+        }
         catch( Exception ex ) { MessageBox.Show(this, "Clear failed:\n" + ex.Message, "Reset"); }
     }
 
     /// <summary>2026-12-12: Saved Games\DCS\GreenFlashSoftware\NextFlight.json { Map, Mission, Slot, Chosen } -- read by
-    /// PlayerMissions when the player takes a slot (used once: it writes "Used").</summary>
+    /// PlayerMissions when the player takes a slot (it writes "Used"). 2026-12-25 (George): Map / Mission / Slot change ONLY with
+    /// the Fly button (and the Lua's threat-fix return); + Missions { "&lt;map&gt;": { "&lt;mission&gt;": { Loadout, Wingman,
+    /// TwoHarpoons, LaserCode, LaserBy, Choices } } } = the settings remembered per mission (the Lua: MissionLib.BookSettings).</summary>
     private static string NextFlightFile => Path.Combine(GslRoot.GreenFlashDir, "NextFlight.json");
 
-    /// <summary>2026-12-17: NextFlight.json as name -> value (empty if none / unreadable), so the mission choice (Map,
-    /// Mission, Slot, Chosen, Used) and the land base (LandBase, LandBaseMap) each keep the other's fields.</summary>
+    /// <summary>The fields that are remembered settings, not the next flight. Missions = 2026-12-25; the others are the older
+    /// ones (one per kind, for both maps): still read where a mission has nothing newer, never written any more.</summary>
+    private static readonly string[] RememberedFields = { "Missions", "Wingmen", "WingmanTwoHarpoons", "Choices", "LaserCode", "LaserBy", "LaserMission" };
+
+    /// <summary>2026-12-17: NextFlight.json as name -> value (empty: no file), so each part keeps the other's fields.
+    /// 2026-12-25 (George): a file that cannot be read (DCS is writing it) is tried again, then an IOException -- it used to
+    /// count as EMPTY, and the next save wiped every other setting. Never save after a failed read.</summary>
     private static Dictionary<string, object?> ReadNextFlightFields()
     {
-        try
+        for( int attempt = 1; ; attempt++ )
         {
-            if( !File.Exists(NextFlightFile) ) return new();
-            var d = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(NextFlightFile)) ?? new();
-            return d.ToDictionary(kv => kv.Key, kv => (object?)kv.Value);
+            try
+            {
+                if( !File.Exists(NextFlightFile) ) return new();
+                var d = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(NextFlightFile))
+                    ?? throw new JsonException("it holds no settings");
+                return d.ToDictionary(kv => kv.Key, kv => (object?)kv.Value);
+            }
+            catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or JsonException )
+            {
+                if( attempt >= 5 ) throw new IOException("NextFlight.json cannot be read, so nothing was saved. Try again; if it stays, use " +
+                    "Data > Clear the next-flight choice. (" + ex.Message + ")", ex);
+                Thread.Sleep(40);
+            }
         }
-        catch( Exception ) { return new(); }
     }
 
-    /// <summary>2026-12-17: writes NextFlight.json (deleted when nothing is left in it).</summary>
+    /// <summary>2026-12-17: writes NextFlight.json (deleted when nothing is left in it). 2026-12-25: through a .tmp, then renamed
+    /// -- DCS never reads half a file; tried again while DCS has it open.</summary>
     private static void WriteNextFlightFields(Dictionary<string, object?> d)
     {
         Directory.CreateDirectory(GslRoot.GreenFlashDir);
         if( d.Count == 0 ) { if( File.Exists(NextFlightFile) ) File.Delete(NextFlightFile); return; }
-        File.WriteAllText(NextFlightFile, JsonSerializer.Serialize(d, new JsonSerializerOptions { WriteIndented = true }));
+        string tmp = NextFlightFile + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(d, new JsonSerializerOptions { WriteIndented = true }));
+        for( int attempt = 1; ; attempt++ )
+        {
+            try { File.Move(tmp, NextFlightFile, true); return; }
+            catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException && attempt < 5 ) { Thread.Sleep(40); }
+        }
     }
 
-    private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    /// <summary>2026-12-25: the Lua changed NextFlight.json (or this app did) -> the toolbar line and the page show it.</summary>
+    private void WatchNextFlight()
+    {
+        if( _nextWatcher != null || !Directory.Exists(GslRoot.GreenFlashDir) ) return;
+        _nextWatcher = new FileSystemWatcher(GslRoot.GreenFlashDir, Path.GetFileName(NextFlightFile))
+            { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName, SynchronizingObject = this };
+        FileSystemEventHandler changed = (_, _) => { UpdatePlayLabel(); _ = ShowNextFlightAsync(); };
+        _nextWatcher.Changed += changed;
+        _nextWatcher.Created += changed;
+        _nextWatcher.Renamed += (s, e) => changed(s, e);
+        _nextWatcher.EnableRaisingEvents = true;
+    }
+
+    /// <summary>2026-12-25 (George): the settings REMEMBERED for a mission of the map shown -- its own block, and where that has
+    /// nothing: the older fields, and the loadout of the next flight. Fields: see NextFlightFile.</summary>
+    private JsonObject SettingsOf(Dictionary<string, object?> nf, string mission)
+    {
+        var s = (NfObject(nf, "Missions")[_catalog?.Map ?? ""] as JsonObject)?[mission]?.DeepClone() as JsonObject ?? new JsonObject();
+        if( !s.ContainsKey("Loadout") && IsNextFlight(nf, mission) && NfText(nf, "Slot", "") is { Length: > 0 } slot ) s["Loadout"] = slot;
+        if( !s.ContainsKey("Wingman") && NfObject(nf, "Wingmen")[mission] is { } w ) s["Wingman"] = w.DeepClone();
+        if( !s.ContainsKey("TwoHarpoons") && NfObject(nf, "WingmanTwoHarpoons")[mission] is { } two ) s["TwoHarpoons"] = two.DeepClone();
+        if( !s.ContainsKey("Choices") && NfObject(nf, "Choices")[mission] is { } c ) s["Choices"] = c.DeepClone();
+        if( !s.ContainsKey("LaserBy") && NfText(nf, "LaserMission", "") == mission )
+        {
+            if( int.TryParse(NfText(nf, "LaserCode", ""), out int code) ) s["LaserCode"] = code;
+            s["LaserBy"] = NfText(nf, "LaserBy", "Preflight");
+        }
+        return s;
+    }
+
+    /// <summary>Is this mission (of the map shown) the next flight?</summary>
+    private bool IsNextFlight(Dictionary<string, object?> nf, string mission) => mission.Length > 0 && NfText(nf, "Mission", "") == mission
+        && string.Equals(NfText(nf, "Map", ""), _catalog?.Map ?? "", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>2026-12-25 (George): one setting of a mission changed on its page -> remembered, at once. It never makes the
+    /// mission the next flight; when it IS the next flight, a new loadout is that flight's too (Slot).</summary>
+    private void Remember(string mission, Action<JsonObject> change, string said)
+    {
+        if( mission.Length == 0 || _catalog is null ) return;
+        var d = ReadNextFlightFields();
+        bool next = IsNextFlight(d, mission);
+        PutSettings(d, mission, change);
+        WriteNextFlightFields(d);
+        _status.Text = said + (next ? "  (your next flight)" : $"  Remembered -- press Select for next flight to fly {mission} next.");
+        UpdatePlayLabel();
+        _ = ShowNextFlightAsync();
+    }
+
+    private void PutSettings(Dictionary<string, object?> d, string mission, Action<JsonObject> change)
+    {
+        var s = SettingsOf(d, mission);
+        change(s);
+        var all = NfObject(d, "Missions");
+        if( all[_catalog!.Map] is not JsonObject map ) { map = new JsonObject(); all[_catalog.Map] = map; }
+        map[mission] = s;
+        d["Missions"] = all;
+        if( IsNextFlight(d, mission) && (string?)s["Loadout"] is { Length: > 0 } loadout ) d["Slot"] = loadout;
+    }
+
+    /// <summary>2026-12-25: what the next session of the map shown plays (Data\PlayMode.json): its mode, campaign, save, and
+    /// in Campaign mode the stages. Save null: not known (the catalog is from another mode's session).</summary>
+    private (string Mode, string Campaign, CampaignSave? Save, List<CampaignStage>? Stages) NextPlay()
+    {
+        var (mode, campaign) = ReadPlayModes().TryGetValue(_catalog!.Map, out var v) ? v : ("Missions", "");
+        if( mode == "Campaign" && campaign.Length > 0 )
+        {
+            var plan = CampaignPlan.Load(GslRoot.Find(), DataDir, _catalog.Map, campaign);
+            return (mode, campaign, plan.Save, plan.Stages);
+        }
+        string path = SavePathFor(_catalog);
+        return (mode, campaign, mode != "Practice" && _catalog.Mode == mode && File.Exists(path) ? CampaignSave.Load(path) : null, null);
+    }
+
+    /// <summary>2026-12-26 (George): what stops a mission (of the map shown) from being the next flight: the play mode / campaign,
+    /// NoFlyReason, the side, the loadout. ONE check for the button (FlyAsync) and for every page shown (ShowNextFlightAsync).
+    /// Nothing is written. Loadout: the one remembered, or the only one. Closed: NoFlyReason alone (DCS picks another mission).</summary>
+    private (List<string> Missing, string Loadout, string? Closed) FlyCheck(MissionEntry m, Dictionary<string, object?> nf)
+    {
+        var missing = new List<string>();
+        var play = NextPlay();
+        string? closed = HtmlBookRenderer.NoFlyReason(m, play.Save, play.Stages);
+        if( _campaignBook && (play.Mode != "Campaign" || !string.Equals(play.Campaign, _campaign, StringComparison.OrdinalIgnoreCase)) )
+            missing.Add($"The next session on {_catalog!.Map} is not the campaign '{_campaign}' ({play.Mode} mode): choose it in Next flight > Change...");
+        else if( closed != null ) missing.Add(closed);
+        string side = NfText(nf, "Side", "blue");
+        if( m.Side.Length > 0 && !string.Equals(m.Side, side, StringComparison.OrdinalIgnoreCase) )
+            missing.Add($"This is a {m.Side} mission and you fly for {side}: change your side in Next flight > Change...");
+        string loadout = (string?)SettingsOf(nf, m.Name)["Loadout"] ?? "";
+        if( !m.Slots.Contains(loadout) ) loadout = m.Slots.Count == 1 ? m.Slots[0] : "";
+        if( loadout.Length == 0 && m.Slots.Count > 0 ) missing.Add("Pick a loadout.");
+        return (missing, loadout, closed);
+    }
+
+    /// <summary>2026-12-25 (George): the FLY button -- the only thing that sets the next flight. Checks everything it needs;
+    /// something missing: the page says what, nothing is written. changes: the settings changed on the next flight's own page
+    /// since it was chosen (they wait for this click).</summary>
+    private async Task FlyAsync(string mission, bool laserBad, JsonElement changes)
+    {
+        var m = _catalog?.Missions.FirstOrDefault(x => x.Name == mission);
+        if( _catalog is null || m is null ) { _status.Text = $"'{mission}' is not in the catalog shown."; return; }
+        var missing = new List<string>();
+        string note = "", loadout = "";
+        try
+        {
+            var d = ReadNextFlightFields();
+            if( changes.ValueKind == JsonValueKind.Array ) // (in memory: written below, only if nothing is missing)
+                foreach( var c in changes.EnumerateArray() )
+                    if( SettingOf(c) is { } set && set.Mission == mission ) PutSettings(d, mission, set.Change);
+            (missing, loadout, _) = FlyCheck(m, d); // 2026-12-26: shared with ShowNextFlightAsync
+            if( laserBad ) missing.Add("The fixed laser code is not valid for this loadout.");
+            if( missing.Count == 0 )
+            {
+                foreach( var k in new[] { "Used", "ThreatFix", "By" } ) d.Remove(k); // 2026-12-17: + the Lua threat-fix return
+                d["Map"] = _catalog.Map;
+                d["Mission"] = mission;
+                d["Slot"] = loadout;
+                d["Chosen"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                PutSettings(d, mission, s => s["Loadout"] = loadout);
+                WriteNextFlightFields(d);
+                // (not a stop: which aircraft may take another type's loadout is the Lua's business)
+                string type = m.SlotLoadouts.ElementAtOrDefault(m.Slots.IndexOf(loadout))?.Aircraft ?? "", mine = NfText(d, "Aircraft", "FA-18C_hornet");
+                if( type.Length > 0 && !string.Equals(type, mine, StringComparison.OrdinalIgnoreCase) ) note = $"Note: this loadout is for the {type}; you chose the {mine}.";
+            }
+        }
+        catch( Exception ex ) { missing.Add("Not saved: " + ex.Message); }
+        _status.Text = missing.Count > 0 ? $"Next flight not changed -- {missing[0]}" : $"Next flight: {mission} -- {loadout}. {note}";
+        UpdatePlayLabel();
+        if( missing.Count == 0 ) await RunScriptAsync("if(window.mbSaved)mbSaved();"); // (else its changes stay waiting on the page)
+        await ShowNextFlightAsync();
+        await RunScriptAsync($"if(window.mbFlyMsg)mbFlyMsg({JsonSerializer.Serialize(mission)},{JsonSerializer.Serialize(missing.Count > 0 ? string.Join("\n", missing) : note)});");
+    }
+
+    /// <summary>2026-12-25 (George): a page's message -> the setting it changes: which mission, the change, what to say. Null: not
+    /// a setting. REMEMBERED at once (Remember) -- the next flight's own page sends its changes with the button (FlyAsync).</summary>
+    private static (string Mission, Action<JsonObject> Change, string Said)? SettingOf(JsonElement r)
+    {
+        string Text(string key) => r.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        bool True(string key) => r.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+        bool Has(string key) => r.TryGetProperty(key, out _);
+        if( Has("Loadout") )
+        {
+            string loadout = Text("Loadout"), lm = Text("LoadoutMission");
+            return (lm, s => s["Loadout"] = loadout, $"{lm}: {loadout}.");
+        }
+        if( Has("Wingman") ) // 2026-12-24: { Wingman: true | false, WingmanMission }
+        {
+            bool with = True("Wingman");
+            string wm = Text("WingmanMission");
+            return (wm, s => s["Wingman"] = with, with ? $"Wingman: an AI #2 flies {wm} with you." : $"Wingman: you fly {wm} alone.");
+        }
+        if( Has("TwoHarpoons") ) // 2026-12-25: { TwoHarpoons: true | false, WingmanMission }
+        {
+            bool two = True("TwoHarpoons");
+            string hm = Text("WingmanMission");
+            return (hm, s => s["TwoHarpoons"] = two, two ? $"Wingman: two Harpoons per order on {hm}." : $"Wingman: one Harpoon per order on {hm}.");
+        }
+        if( Has("Choice") ) // 2026-12-25: a mission's own choice (a radio group box) -- { Choice: "<Key>", ChoiceValue, ChoiceMission }
+        {
+            string key = Text("Choice"), value = Text("ChoiceValue"), cm = Text("ChoiceMission");
+            if( key.Length == 0 ) return null;
+            return (cm, s =>
+            {
+                if( s["Choices"] is not JsonObject mine ) { mine = new JsonObject(); s["Choices"] = mine; }
+                mine[key] = value;
+            }, $"{cm}: {key} = {value}.");
+        }
+        if( Has("Laser") ) // 2026-12-23: { Laser: "1688" | "" (Random), LaserBy: "Preflight" | "Radio", LaserMission }
+        {
+            string lm = Text("LaserMission");
+            bool byRadio = Text("LaserBy") == "Radio", fixedCode = int.TryParse(Text("Laser"), out int code);
+            return (lm, s =>
+            {
+                s["LaserCode"] = fixedCode ? code : "Random"; // (2026-12-25: said, not left out: the older LaserCode is then not used)
+                s["LaserBy"] = byRadio ? "Radio" : "Preflight";
+            }, $"Laser code {(fixedCode ? code.ToString() : "Random")} for {lm}, " +
+                (byRadio ? "given by the designator on the radio." : "in the briefing (preflight)."));
+        }
+        return null;
+    }
+
+    private async void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
-            // 2026-12-24 (George): a mission page's wingman choice -- { Wingman: true | false, WingmanMission } -> kept per mission
-            if( doc.RootElement.TryGetProperty("Wingman", out var wg) )
-            {
-                string wm = doc.RootElement.TryGetProperty("WingmanMission", out var wmm) ? wmm.GetString() ?? "" : "";
-                if( wm.Length == 0 ) return;
-                bool with = wg.ValueKind == JsonValueKind.True;
-                var dw = ReadNextFlightFields();
-                var wingmen = NfObject(dw, "Wingmen");
-                wingmen[wm] = with;
-                dw["Wingmen"] = wingmen;
-                WriteNextFlightFields(dw);
-                _status.Text = with ? $"Wingman: an AI #2 flies {wm} with you." : $"Wingman: you fly {wm} alone.";
-                return;
-            }
-            // 2026-12-25 (George): the wingman's "Two Harpoons per order" -- { TwoHarpoons: true | false, WingmanMission } -> per mission
-            if( doc.RootElement.TryGetProperty("TwoHarpoons", out var th) )
-            {
-                string hm = doc.RootElement.TryGetProperty("WingmanMission", out var hmm) ? hmm.GetString() ?? "" : "";
-                if( hm.Length == 0 ) return;
-                bool two = th.ValueKind == JsonValueKind.True;
-                var dh = ReadNextFlightFields();
-                var pairs = NfObject(dh, "WingmanTwoHarpoons");
-                pairs[hm] = two;
-                dh["WingmanTwoHarpoons"] = pairs;
-                WriteNextFlightFields(dh);
-                _status.Text = two ? $"Wingman: two Harpoons per order on {hm}." : $"Wingman: one Harpoon per order on {hm}.";
-                return;
-            }
-            // 2026-12-25 (George): a mission's own choice (a radio group box) -- { Choice: "<Key>", ChoiceValue, ChoiceMission } -> per mission
-            if( doc.RootElement.TryGetProperty("Choice", out var ck) )
-            {
-                string key = ck.GetString() ?? "";
-                string value = doc.RootElement.TryGetProperty("ChoiceValue", out var cv) ? cv.GetString() ?? "" : "";
-                string cm = doc.RootElement.TryGetProperty("ChoiceMission", out var cmm) ? cmm.GetString() ?? "" : "";
-                if( key.Length == 0 || cm.Length == 0 ) return;
-                var dc = ReadNextFlightFields();
-                var choices = NfObject(dc, "Choices");
-                if( choices[cm] is not JsonObject mine ) { mine = new JsonObject(); choices[cm] = mine; }
-                mine[key] = value;
-                dc["Choices"] = choices;
-                WriteNextFlightFields(dc);
-                _status.Text = $"{cm}: {key} = {value}.";
-                return;
-            }
-            // 2026-12-23 (George): a laser mission page's code choice -- { Laser: "1688" | "" (Random), LaserBy: "Preflight" | "Radio", LaserMission }
-            if( doc.RootElement.TryGetProperty("Laser", out var lz) )
-            {
-                string code = lz.GetString() ?? "";
-                string lm = doc.RootElement.TryGetProperty("LaserMission", out var lmm) ? lmm.GetString() ?? "" : "";
-                bool byRadio = doc.RootElement.TryGetProperty("LaserBy", out var lb) && lb.GetString() == "Radio";
-                var dl = ReadNextFlightFields();
-                int lc = 0;
-                bool fixedCode = code.Length > 0 && int.TryParse(code, out lc);
-                if( fixedCode ) dl["LaserCode"] = lc; else dl.Remove("LaserCode");
-                if( byRadio ) dl["LaserBy"] = "Radio"; else dl.Remove("LaserBy"); // 2026-12-23: absent = Preflight
-                if( fixedCode || byRadio ) dl["LaserMission"] = lm; else dl.Remove("LaserMission");
-                WriteNextFlightFields(dl);
-                _status.Text = $"Laser code {(fixedCode ? code : "Random")} for {lm}, " +
-                    (byRadio ? "given by the designator on the radio." : "in the briefing (preflight).");
-                return;
-            }
-            string mission = doc.RootElement.TryGetProperty("Mission", out var mm) ? mm.GetString() ?? "" : "";
-            string slot = doc.RootElement.TryGetProperty("Slot", out var ss) ? ss.GetString() ?? "" : "";
-            var d = ReadNextFlightFields(); // 2026-12-17: the land base stays whatever happens to the mission choice
-            foreach( var k in new[] { "Map", "Mission", "Slot", "Chosen", "Used", "ThreatFix", "By" } ) d.Remove(k); // 2026-12-17: + the Lua threat-fix return
-            if( mission.Length == 0 )
-                _status.Text = "Next flight: no choice (DCS picks as usual).";
-            else
-            {
-                d["Map"] = _catalog?.Map ?? "";
-                d["Mission"] = mission;
-                d["Slot"] = slot;
-                d["Chosen"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                _status.Text = $"Next flight: {mission} -- {slot} (DCS uses it for your next slot).";
-            }
-            WriteNextFlightFields(d);
-            _ = ShowNextFlightAsync();
+            var r = doc.RootElement;
+            string Text(string key) => r.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            bool True(string key) => r.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+            bool Has(string key) => r.TryGetProperty(key, out _);
+            if( Has("Fly") ) { await FlyAsync(Text("Fly"), True("LaserBad"), r.TryGetProperty("Changes", out var ch) ? ch : default); return; } // 2026-12-25 (George)
+            if( SettingOf(r) is { } set ) Remember(set.Mission, set.Change, set.Said); // everything else on a mission page is a setting
+            else if( Has("Mission") ) // a page built before the Fly button (its circle was the choice)
+                _status.Text = "This page is from an older Mission Book -- nothing was changed. Build the book once.";
         }
-        catch( Exception ex ) { _status.Text = "Next flight not saved: " + ex.Message; }
+        catch( Exception ex ) { _status.Text = "Not saved: " + ex.Message; }
     }
 
-    /// <summary>Marks the current choice on the page shown (none if used, or for another map).</summary>
+    private async Task RunScriptAsync(string script)
+    {
+        try { await _web.CoreWebView2.ExecuteScriptAsync(script); }
+        catch { /* no page yet, or a page without the script */ }
+    }
+
+    /// <summary>The page shown: the settings remembered for its missions, and the next flight (the bar under the header, the
+    /// Fly button of that mission). 2026-12-25: was the loadout tick and one call per setting. 2026-12-26 (George): the next
+    /// flight is checked as the button does (FlyCheck): not valid any more = its button is on again and its page says why. It only
+    /// READS NextFlight.json.</summary>
     private async Task ShowNextFlightAsync()
     {
-        try
+        if( _catalog is null ) return;
+        Dictionary<string, object?> nf;
+        try { nf = ReadNextFlightFields(); }
+        catch( IOException ) { return; } // (caught mid-write: the page keeps what it shows; the watcher comes again)
+        var all = new JsonObject();
+        foreach( var m in _catalog.Missions ) all[m.Name] = SettingsOf(nf, m.Name);
+        await RunScriptAsync($"if(window.mbSettings)mbSettings({all.ToJsonString()});");
+        string mission = NfText(nf, "Mission", ""), map = NfText(nf, "Map", ""), slot = NfText(nf, "Slot", ""), text, why = "";
+        bool here = IsNextFlight(nf, mission);
+        if( mission.Length == 0 ) text = "Next flight: none chosen -- DCS picks a mission.";
+        else
         {
-            string mission = "", slot = "";
-            if( File.Exists(NextFlightFile) )
+            text = $"Next flight: {mission}{(slot.Length > 0 ? " \u2014 " + slot : "")}{(here ? "" : $" (on {map})")}";
+            if( nf.TryGetValue("ThreatFix", out var tf) && tf is JsonElement { ValueKind: JsonValueKind.True } )
+                text += $"  ({NfText(nf, "By", "after its threat fix")})"; // (the Lua: "Threat fix: Threat SEAD first")
+            try // won, or not open: the Lua picks another one -- say so
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(NextFlightFile));
-                var r = doc.RootElement;
-                string map = r.TryGetProperty("Map", out var mp) ? mp.GetString() ?? "" : "";
-                // 2026-12-19 (George): the tick stays after a flight (the choice is kept until he changes it)
-                if( map.Length == 0 || _catalog == null || map == _catalog.Map )
+                if( here && _catalog.Missions.FirstOrDefault(x => x.Name == mission) is { } m )
                 {
-                    mission = r.TryGetProperty("Mission", out var mm) ? mm.GetString() ?? "" : "";
-                    slot = r.TryGetProperty("Slot", out var ss) ? ss.GetString() ?? "" : "";
+                    var (missing, _, closed) = FlyCheck(m, nf);
+                    if( missing.Count == 0 && slot.Length > 0 && !m.Slots.Contains(slot) ) missing.Add($"Its loadout '{slot}' is not in this mission any more.");
+                    why = string.Join("\n", missing);
+                    if( closed != null ) text += $" -- {closed} DCS picks another one: choose a mission and press Select for next flight.";
                 }
             }
-            await _web.CoreWebView2.ExecuteScriptAsync(
-                $"if(window.mbFlyShow)mbFlyShow({JsonSerializer.Serialize(mission)},{JsonSerializer.Serialize(slot)});");
-            // 2026-12-23 (George): the laser code chosen on a mission page (NextFlight.json LaserCode / LaserMission)
-            var nfl = ReadNextFlightFields();
-            await _web.CoreWebView2.ExecuteScriptAsync(
-                $"if(window.mbLaserShow)mbLaserShow({JsonSerializer.Serialize(NfText(nfl, "LaserMission", ""))},{JsonSerializer.Serialize(NfText(nfl, "LaserCode", ""))},{JsonSerializer.Serialize(NfText(nfl, "LaserBy", ""))});");
-            await _web.CoreWebView2.ExecuteScriptAsync( // 2026-12-24: the wingman choices (NextFlight.json Wingmen)
-                $"if(window.mbWingShow)mbWingShow({NfObject(nfl, "Wingmen").ToJsonString()});");
-            await _web.CoreWebView2.ExecuteScriptAsync( // 2026-12-25: two Harpoons per order (NextFlight.json WingmanTwoHarpoons)
-                $"if(window.mbWing2Show)mbWing2Show({NfObject(nfl, "WingmanTwoHarpoons").ToJsonString()});");
-            await _web.CoreWebView2.ExecuteScriptAsync( // 2026-12-25: the missions' own choices (NextFlight.json Choices)
-                $"if(window.mbChoiceShow)mbChoiceShow({NfObject(nfl, "Choices").ToJsonString()});");
+            catch( Exception ex ) { why = "This choice could not be checked: " + ex.Message; } // (the save caught mid-write)
         }
-        catch { /* a page without the script, or the file caught mid-write */ }
+        await RunScriptAsync($"if(window.mbNext)mbNext({JsonSerializer.Serialize(here ? mission : "")},{JsonSerializer.Serialize(text)},{JsonSerializer.Serialize(why)});");
     }
 
     /// <summary>2026-12-19: the page for a map with no book yet.</summary>
