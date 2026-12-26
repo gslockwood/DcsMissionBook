@@ -1448,12 +1448,16 @@ public partial class MainForm : SelfPositioningForm // 2026-12-19: remembers whe
 
     /// <summary>2026-12-26 (George): what stops a mission (of the map shown) from being the next flight: the play mode / campaign,
     /// NoFlyReason, the side, the loadout. ONE check for the button (FlyAsync) and for every page shown (ShowNextFlightAsync).
-    /// Nothing is written. Loadout: the one remembered, or the only one. Closed: NoFlyReason alone (DCS picks another mission).</summary>
+    /// Nothing is written. Loadout: the one remembered, or the only one. Closed: NoFlyReason or our own ground (DCS picks another
+    /// mission). 2026-12-26 (George): + our own ground (MissionEntry.OwnGround, the Lua's answer) -- Power Plant Strike said "Ready to
+    /// Fly" and DCS refused it. Only from a catalog of the same play mode: another campaign has other owners.</summary>
     private (List<string> Missing, string Loadout, string? Closed) FlyCheck(MissionEntry m, Dictionary<string, object?> nf)
     {
         var missing = new List<string>();
         var play = NextPlay();
         string? closed = HtmlBookRenderer.NoFlyReason(m, play.Save, play.Stages);
+        if( closed is null && !string.IsNullOrEmpty(m.OwnGround) && _catalog!.Mode == play.Mode )
+            closed = $"Its target is on our own ground: {m.OwnGround} was ours in the last DCS session.";
         if( _campaignBook && (play.Mode != "Campaign" || !string.Equals(play.Campaign, _campaign, StringComparison.OrdinalIgnoreCase)) )
             missing.Add($"The next session on {_catalog!.Map} is not the campaign '{_campaign}' ({play.Mode} mode): choose it in Next flight > Change...");
         else if( closed != null ) missing.Add(closed);

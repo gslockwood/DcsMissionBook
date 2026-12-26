@@ -239,6 +239,10 @@ public sealed class MissionEntry
     public bool Enabled { get; set; } = true;
     /// <summary>2026-12-25: the side that flies it ("blue" / "red").</summary>
     public string Side { get; set; } = "blue";
+    /// <summary>2026-12-26 (George): the airfield that makes its target OUR OWN ground (all its places, if one is picked) -- DCS
+    /// refuses the mission then. The Lua's answer (MissionLib.OurGround) at the catalog's export: the book has no territory rule of
+    /// its own. Null: it may be flown, or an older catalog. (Not written when null: the chapters built before it stay as they are.)</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OwnGround { get; set; }
     /// <summary>2026-12-25: a pick-list mission's number of places (0 = not in the catalog: an older one). The bridge missions
     /// list only the place picked in Sites.</summary>
     public int PlaceCount { get; set; }
